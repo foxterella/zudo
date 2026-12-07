@@ -211,7 +211,8 @@ ipcMain.handle('scan:run', async (e, { toolId, target, options }) => {
   const sender = e.sender;
   sender.send('scan:started', { runId, toolId, toolName: tool.name, target, commandLine });
 
-  const result = await runner.run(runId, built.cmd, built.args, {
+  // use the resolved absolute path so the tool runs under the packaged app's minimal PATH
+  const result = await runner.run(runId, resolved.path || built.cmd, built.args, {
     onData: (chunk, streamName) => sender.send('scan:data', { runId, chunk, stream: streamName })
   });
 

@@ -175,7 +175,12 @@ function recipeFor(toolId) {
 function commandFor(recipe, managers) {
   switch (recipe.manager) {
     case 'brew':  return { cmd: 'brew', args: ['install', recipe.pkg], ok: managers.brew };
-    case 'pipx':  return { cmd: 'pipx', args: ['install', recipe.pkg], ok: managers.pipx };
+    case 'pipx':
+      // pipx preferred; if absent we can bootstrap it via brew, or fall back to pip
+      if (managers.pipx) return { cmd: 'pipx', args: ['install', recipe.pkg], ok: true };
+      if (managers.brew)  return { cmd: 'pipx', args: ['install', recipe.pkg], ok: true, bootstrapPipx: true };
+      if (managers.pip)   return { cmd: runner.findBinary('pip3') ? 'pip3' : 'pip', args: ['install', '--user', recipe.pkg], ok: true };
+      return { cmd: 'pipx', args: ['install', recipe.pkg], ok: false };
     case 'pip':   return { cmd: runner.findBinary('pip3') ? 'pip3' : 'pip', args: ['install', '--user', recipe.pkg], ok: managers.pip };
     case 'go':    return { cmd: 'go', args: ['install', recipe.pkg], ok: managers.go };
     case 'gem':   return { cmd: 'gem', args: ['install', recipe.pkg], ok: managers.gem };
@@ -226,6 +231,16 @@ async function installTool(toolId, onData) {
     return { ok: false, manual: true, note, extra: recipe && recipe.extra };
   }
 
+  // bootstrap pipx via brew if a pipx tool was chosen but pipx isn't installed yet
+  if (cmd.bootstrapPipx && !runner.findBinary('pipx')) {
+    onData && onData('[zudo] pipx not found — installing it first: $ brew install pipx\n');
+    await runShell('brew', ['install', 'pipx'], onData);
+    if (!runner.findBinary('pipx')) {
+      onData && onData('[zudo] could not install pipx automatically.\n');
+      return { ok: false, manual: true, note: 'Install pipx first (brew install pipx), then re-run the wizard.', extra: recipe && recipe.extra };
+    }
+  }
+
   onData && onData(`[zudo] $ ${cmd.cmd} ${cmd.args.join(' ')}\n`);
   const res = await runShell(cmd.cmd, cmd.args, onData);
   const nowInstalled = !!runner.resolveTool(tool);
@@ -249,10 +264,15 @@ async function installTool(toolId, onData) {
 function runShell(cmd, args, onData) {
   return new Promise((resolve) => {
     let child;
+    // Resolve the manager (brew/go/pipx/…) to an absolute path and widen PATH so
+    // it runs under the packaged app's minimal environment, and so the tools it
+    // installs (and the subprocesses it calls, e.g. git) are reachable.
+    let exe = cmd;
+    if (cmd && !cmd.includes('/') && !cmd.includes('\\')) { const p = runner.findBinary(cmd); if (p) exe = p; }
     try {
-      child = spawn(cmd, args, {
+      child = spawn(exe, args, {
         cwd: os.homedir(),
-        env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: '1', NONINTERACTIVE: '1', PIP_DISABLE_PIP_VERSION_CHECK: '1' },
+        env: runner.augmentedEnv({ HOMEBREW_NO_AUTO_UPDATE: '1', NONINTERACTIVE: '1', PIP_DISABLE_PIP_VERSION_CHECK: '1', GIT_TERMINAL_PROMPT: '0' }),
         windowsHide: true, shell: false
       });
     } catch (err) { onData && onData('[zudo] failed to start: ' + err.message + '\n'); resolve({ code: -1 }); return; }

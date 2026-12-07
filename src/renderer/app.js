@@ -553,39 +553,102 @@ function renderPostExploit(v) {
 }
 
 // ================= ANALYSE =================
+const analyse = { selectedId: null, filter: '', hasKey: false, scan: null };
+
 async function renderAnalyse(v) {
   state.scans = await Z.scans.list();
-  const hasKey = (await Z.settings.hasApiKey()).hasApiKey;
+  analyse.hasKey = (await Z.settings.hasApiKey()).hasApiKey;
+  if (analyse.selectedId && !state.scans.find(s => s.id === analyse.selectedId)) analyse.selectedId = null;
 
-  const left = el('div', { class: 'card', style: 'max-height:calc(100vh - 180px);overflow:auto' }, [
-    sectionHeader('Scans', 'Pick one to review or analyse'),
-    state.scans.length ? el('table', { class: 'table' }, [
-      el('thead', {}, el('tr', {}, [th('Tool'), th('Target'), th('When'), th('')])),
-      el('tbody', {}, state.scans.map(s => el('tr', {}, [
-        td(s.toolName), td(s.target), td(fmtAgo(s.startedAt)),
-        el('td', {}, el('div', { class: 'row-actions' }, [
-          el('button', { class: 'btn btn-sm', text: 'Output', onclick: () => viewScan(s.id) }),
-          el('button', { class: 'btn btn-sm btn-primary', html: icon('sparkle') + ' AI', onclick: () => analyseScan(s.id, hasKey) })
-        ]))
-      ])))
-    ]) : el('div', { class: 'empty', html: icon('chart', 'ico') + '<div>No scans to analyse yet.</div>' })
+  const search = el('input', { class: 'analyse-search', placeholder: 'Filter by tool or target…', value: analyse.filter,
+    oninput: (e) => { analyse.filter = e.target.value; renderScanList(); } });
+
+  const left = el('div', { class: 'card' }, [
+    el('div', { class: 'section-h', style: 'margin-bottom:2px' }, [
+      el('h2', { text: 'Scans' }),
+      el('span', { class: 'count-pill', text: String(state.scans.length) })
+    ]),
+    el('div', { class: 'sub muted', style: 'font-size:12.5px', text: 'Pick a scan to review its output or get an AI breakdown.' }),
+    search,
+    el('div', { class: 'scan-list', id: 'scanList' })
   ]);
 
-  const right = el('div', { class: 'card', id: 'analyseOut' }, [
-    el('div', { class: 'empty', html: icon('sparkle', 'ico') + '<div>Select a scan and press <strong>AI</strong> for an explained, severity-rated breakdown with remediation.</div>' })
-  ]);
+  const right = el('div', { class: 'card analyse-out', id: 'analyseOut' });
 
-  v.replaceChildren(el('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr;align-items:start' }, [left, right]));
+  v.replaceChildren(el('div', { class: 'analyse-grid' }, [left, right]));
+  renderScanList();
+  renderAnalyseRight();
+
+  if (!analyse.hasKey) {
+    // non-blocking hint shown in the right pane placeholder (handled in renderAnalyseRight)
+  }
 }
 
-async function analyseScan(id, hasKey) {
-  if (!hasKey) { toast('Add your Anthropic API key in Settings first.', 'bad'); navigate('settings'); return; }
-  const out = $('#analyseOut');
-  out.replaceChildren(el('div', { class: 'empty', html: '<span class="spin"></span><div style="margin-top:8px">Analysing with Claude…</div>' }));
-  const r = await Z.ai.analyzeScan({ scanId: id, model: state.settings.anthropicModel });
-  if (!r.ok) { out.replaceChildren(el('div', { class: 'banner' }, [el('span', { class: 'ico', html: icon('alert') }), el('div', { text: r.error })])); return; }
+function renderScanList() {
+  const box = $('#scanList'); if (!box) return;
+  const f = analyse.filter.trim().toLowerCase();
+  const list = state.scans.filter(s => !f || (s.toolName + ' ' + s.target).toLowerCase().includes(f));
+  if (!list.length) {
+    box.replaceChildren(el('div', { class: 'empty', style: 'padding:30px 12px', html: icon('chart', 'ico') + '<div>' + (state.scans.length ? 'No scans match your filter.' : 'No scans yet. Run one from Scan or Recon.') + '</div>' }));
+    return;
+  }
+  box.replaceChildren(...list.map(s => el('div', { class: 'scan-item' + (s.id === analyse.selectedId ? ' active' : ''), onclick: () => selectScan(s.id) }, [
+    el('div', { class: 'si-top' }, [
+      el('span', { class: 'si-tool', text: s.toolName }),
+      el('span', { class: 'badge risk-' + (s.risk || 'active'), text: s.risk || 'active' }),
+      el('span', { class: 'chip-exit ' + (s.code === 0 ? 'ok' : 'bad'), text: s.code === 0 ? '✓ 0' : 'exit ' + s.code })
+    ]),
+    el('div', { class: 'si-target', title: s.target, text: s.target }),
+    el('div', { class: 'si-meta' }, [el('span', { text: fmtAgo(s.startedAt) })])
+  ])));
+}
+
+async function selectScan(id) {
+  analyse.selectedId = id;
+  analyse.scan = await Z.scans.get(id);
+  renderScanList();
+  renderAnalyseRight();
+}
+
+function renderAnalyseRight() {
+  const out = $('#analyseOut'); if (!out) return;
+  if (!analyse.selectedId || !analyse.scan) {
+    out.replaceChildren(el('div', { class: 'empty', html: icon('sparkle', 'ico')
+      + '<div>Select a scan on the left to review its output, then press <strong>Analyse with AI</strong> for an explained, severity-rated breakdown with remediation.</div>'
+      + (analyse.hasKey ? '' : '<div class="muted" style="margin-top:8px;font-size:12px">Add your Anthropic API key in Settings to enable AI analysis.</div>') }));
+    return;
+  }
+  const s = analyse.scan;
   out.replaceChildren(
-    el('div', { class: 'section-h' }, [el('h2', { text: 'AI analysis' }), el('button', { class: 'btn btn-sm', text: 'Add as finding', onclick: () => addFindingFrom(id, r.text) })]),
+    el('div', { class: 'section-h', style: 'align-items:flex-start' }, [
+      el('div', {}, [
+        el('h2', { style: 'margin:0', text: s.toolName }),
+        el('div', { class: 'muted', style: 'font-size:12.3px;margin-top:2px', text: s.target + ' · ' + fmtTime(s.startedAt) + ' · exit ' + s.code })
+      ]),
+      el('span', { class: 'chip-exit ' + (s.code === 0 ? 'ok' : 'bad'), style: 'margin-left:0', text: s.code === 0 ? '✓ success' : 'exit ' + s.code })
+    ]),
+    el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:4px' }, [
+      el('button', { class: 'btn btn-primary btn-sm', html: icon('sparkle') + ' Analyse with AI', onclick: () => analyseScan(s.id) }),
+      el('button', { class: 'btn btn-sm', text: 'Add as finding', onclick: () => addFindingFrom(s.id, '') }),
+      el('button', { class: 'btn btn-sm btn-ghost', html: icon('external', 'ico') + ' Full output', onclick: () => viewScan(s.id) })
+    ]),
+    el('div', { class: 'cmd mono', style: 'font-size:11.5px;color:#8fb3ff;margin-top:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap', text: '$ ' + (s.commandLine || '') }),
+    el('div', { class: 'out-preview', text: (s.output || '').trim() || '(no output captured)' }),
+    el('div', { id: 'aiPanel' })
+  );
+}
+
+async function analyseScan(id) {
+  if (!analyse.hasKey) { toast('Add your Anthropic API key in Settings first.', 'bad'); navigate('settings'); return; }
+  const panel = $('#aiPanel'); if (!panel) return;
+  panel.replaceChildren(el('div', { class: 'empty', style: 'padding:26px', html: '<span class="spin"></span><div style="margin-top:8px">Analysing with Claude…</div>' }));
+  const r = await Z.ai.analyzeScan({ scanId: id, model: state.settings.anthropicModel });
+  if (!r.ok) { panel.replaceChildren(el('div', { class: 'banner', style: 'margin-top:14px' }, [el('span', { class: 'ico', html: icon('alert') }), el('div', { text: r.error })])); return; }
+  panel.replaceChildren(
+    el('div', { class: 'section-h', style: 'margin:16px 2px 8px' }, [
+      el('h2', { html: icon('sparkle') + ' AI analysis' }),
+      el('button', { class: 'btn btn-sm btn-primary', text: 'Add as finding', onclick: () => addFindingFrom(id, r.text) })
+    ]),
     el('div', { class: 'msg ai', style: 'max-width:100%', html: md(r.text) })
   );
 }
