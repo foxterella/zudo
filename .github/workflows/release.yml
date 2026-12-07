@@ -1,13 +1,21 @@
 name: Release
 
-# Push a version tag (e.g. v0.1.2) to build installers and publish a GitHub Release.
+# Zero-click releases: bump "version" in package.json and push to main — the
+# build runs automatically and publishes a GitHub Release for that version.
 # Installed copies of Zudo check this repo's Releases and update themselves.
 #
-#   npm version patch        # bumps package.json + creates a git tag
-#   git push && git push --tags
-#
+# How it decides to release (the "check" job below):
+#   - push to main           -> release ONLY if no Release exists yet for the
+#                               current package.json version (so ordinary
+#                               commits that don't bump the version are skipped,
+#                               and a version bump triggers exactly one release).
+#   - push a tag  (v*)        -> always release (manual/backup path).
+#   - workflow_dispatch        -> always release (the "Run workflow" button).
+
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch: {}
@@ -15,8 +23,49 @@ on:
 permissions:
   contents: write            # needed to create the Release and upload assets
 
+# Don't let two release runs publish the same version at once.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  # Decide whether this run should build & publish, and for which version.
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.decide.outputs.should_release }}
+      version: ${{ steps.decide.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: decide
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "package.json version: v$VERSION"
+
+          # Tag pushes and the manual "Run workflow" button always release.
+          if [ "${{ github.ref_type }}" = "tag" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "Triggered by ${{ github.event_name }} (${{ github.ref_type }}) -> release."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Push to main: only release if this version has no Release yet.
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists -> nothing to do."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Release for v$VERSION yet -> build and publish."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   release:
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
     strategy:
       matrix:
         include:
