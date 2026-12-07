@@ -92,9 +92,14 @@ APP_NEW="${esc(stagedApp)}"
 PID=${process.pid}
 for i in $(seq 1 150); do kill -0 $PID 2>/dev/null || break; sleep 0.2; done
 sleep 0.5
-/bin/rm -rf "$APP_DEST" 2>/dev/null
-/usr/bin/ditto "$APP_NEW" "$APP_DEST"
-/usr/bin/xattr -dr com.apple.quarantine "$APP_DEST" 2>/dev/null || true
+STAGED="$APP_DEST.zudo-new"
+BACKUP="$APP_DEST.zudo-old"
+/bin/rm -rf "$STAGED" "$BACKUP"
+if ! /usr/bin/ditto "$APP_NEW" "$STAGED"; then /usr/bin/open "$APP_DEST"; exit 1; fi
+/usr/bin/xattr -dr com.apple.quarantine "$STAGED" 2>/dev/null || true
+if ! /bin/mv "$APP_DEST" "$BACKUP"; then /bin/rm -rf "$STAGED"; /usr/bin/open "$APP_DEST"; exit 1; fi
+if ! /bin/mv "$STAGED" "$APP_DEST"; then /bin/mv "$BACKUP" "$APP_DEST"; /usr/bin/open "$APP_DEST"; exit 1; fi
+/bin/rm -rf "$BACKUP"
 /usr/bin/open "$APP_DEST"
 `;
   const scriptPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'zudo-apply-')), 'apply-update.sh');
