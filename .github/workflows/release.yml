@@ -1,0 +1,42 @@
+name: Release
+
+# Push a version tag (e.g. v0.1.2) to build installers and publish a GitHub Release.
+# Installed copies of Zudo check this repo's Releases and update themselves.
+#
+#   npm version patch        # bumps package.json + creates a git tag
+#   git push && git push --tags
+#
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write            # needed to create the Release and upload assets
+
+jobs:
+  release:
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest    # builds the .dmg (arm64 + x64)
+          - os: windows-latest  # builds the .exe (NSIS)
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Build & publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Unsigned macOS build. Add APPLE/CSC secrets here later to sign & notarize.
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npx electron-builder --publish always

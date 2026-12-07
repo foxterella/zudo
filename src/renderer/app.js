@@ -1,0 +1,837 @@
+'use strict';
+/* Zudo renderer — vanilla JS SPA. Talks to main via window.zudo (preload). */
+
+const Z = window.zudo;
+
+// ---------- tiny helpers ----------
+const $ = (s, r = document) => r.querySelector(s);
+const el = (tag, attrs = {}, children = []) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') n.className = v;
+    else if (k === 'html') n.innerHTML = v;
+    else if (k === 'text') n.textContent = v;
+    else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined && v !== false) n.setAttribute(k, v);
+  }
+  (Array.isArray(children) ? children : [children]).forEach(c => {
+    if (c == null || c === false) return;
+    n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+  });
+  return n;
+};
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
+const fmtTime = (t) => t ? new Date(t).toLocaleString() : '—';
+const fmtAgo = (t) => { if (!t) return '—'; const s = Math.round((Date.now() - t) / 1000); if (s < 60) return s + 's ago'; if (s < 3600) return Math.round(s / 60) + 'm ago'; if (s < 86400) return Math.round(s / 3600) + 'h ago'; return Math.round(s / 86400) + 'd ago'; };
+
+// ---------- icons (inline SVG, 24x24 stroke) ----------
+const I = {
+  dashboard: '<path d="M3 13h8V3H3zM13 21h8V11h-8zM13 3v6h8V3zM3 21h8v-6H3z"/>',
+  radar: '<circle cx="12" cy="12" r="9"/><path d="M12 12l6-3M12 12v-6"/><circle cx="12" cy="12" r="3"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+  bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  doc: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+  chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V21a2 2 0 0 1-4 0v-.1A1.6 1.6 0 0 0 7 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0-1.1-2.7H1a2 2 0 0 1 0-4h.1A1.6 1.6 0 0 0 2.6 7a1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H7a1.6 1.6 0 0 0 1-1.5V1a2 2 0 0 1 4 0v.1a1.6 1.6 0 0 0 2.7 1.1 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V7a1.6 1.6 0 0 0 1.5 1H23a2 2 0 0 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>',
+  play: '<path d="M6 4l14 8-14 8z"/>',
+  shield: '<path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/>',
+  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>',
+  alert: '<path d="M12 2L2 20h20z"/><path d="M12 9v5M12 17h.01"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+  sparkle: '<path d="M12 2l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>',
+  external: '<path d="M14 3h7v7M21 3l-9 9M5 5h5M5 5v14h14v-5"/>'
+};
+function icon(name, cls = 'ico') {
+  return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${I[name] || ''}</svg>`;
+}
+
+// ---------- state ----------
+const state = {
+  info: null, catalog: null, settings: null,
+  targets: [], activeTarget: null,
+  view: 'dashboard',
+  scans: [], findings: []
+};
+
+const CAT_ICON = { recon: 'radar', scan: 'search', exploit: 'bolt', post: 'lock', analyse: 'chart', report: 'doc' };
+
+// ---------- toast / modal ----------
+function toast(msg, kind = '') {
+  const t = el('div', { class: 'toast ' + kind, text: msg });
+  $('#toasts').appendChild(t);
+  setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 250); }, 3400);
+}
+function openModal(node) { const b = $('#modalBackdrop'); $('#modal').replaceChildren(node); b.hidden = false; }
+function closeModal() { $('#modalBackdrop').hidden = true; }
+$('#modalBackdrop').addEventListener('click', (e) => { if (e.target.id === 'modalBackdrop') closeModal(); });
+
+// ---------- markdown (minimal, safe) ----------
+function md(src) {
+  let h = esc(src);
+  h = h.replace(/```([\s\S]*?)```/g, (_, c) => `<pre>${c.replace(/^\n/, '')}</pre>`);
+  h = h.replace(/`([^`]+)`/g, '<code>$1</code>');
+  h = h.replace(/^### (.*)$/gm, '<h3>$1</h3>').replace(/^## (.*)$/gm, '<h2>$1</h2>').replace(/^# (.*)$/gm, '<h2>$1</h2>');
+  h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  h = h.replace(/^\s*[-*] (.*)$/gm, '<li>$1</li>').replace(/(<li>[\s\S]*?<\/li>)/g, '<ul>$1</ul>');
+  h = h.replace(/\n{2,}/g, '<br><br>').replace(/\n/g, '<br>');
+  return h;
+}
+
+// ================= INIT =================
+async function init() {
+  state.info = await Z.info();
+  state.catalog = await Z.catalog();
+  state.settings = await Z.settings.get();
+  state.targets = await Z.auth.list();
+  state.activeTarget = state.targets.length ? state.targets[state.targets.length - 1].target : null;
+  $('#sideVer').textContent = `v${state.info.version} • ${state.info.platform}`;
+
+  buildNav();
+  updateToolStatus();
+  updateTargetPill();
+
+  $('#changeTargetBtn').addEventListener('click', openTargetManager);
+
+  // streaming listeners
+  Z.scan.onStarted(onScanStarted);
+  Z.scan.onData(onScanData);
+  Z.scan.onDone(onScanDone);
+
+  // auto-update
+  Z.update.onStatus(onUpdateStatus);
+  try { state.update = await Z.update.state(); onUpdateStatus(state.update); } catch (_) {}
+
+  navigate('dashboard');
+}
+
+function buildNav() {
+  const items = [
+    { id: 'dashboard', name: 'Dashboard', icon: 'dashboard' },
+    ...state.catalog.categories.map(c => ({ id: c.id, name: c.name, icon: CAT_ICON[c.id] || 'search', cat: true })),
+    { id: 'ai', name: 'AI Assistant', icon: 'chat' },
+    { id: 'settings', name: 'Settings', icon: 'gear' }
+  ];
+  const nav = $('#nav');
+  nav.replaceChildren(...items.map(it => {
+    const count = it.cat ? state.catalog.tools.filter(t => t.category === it.id).length : null;
+    return el('button', { class: 'nav-item', 'data-id': it.id, onclick: () => navigate(it.id) }, [
+      el('span', { class: 'ico', html: icon(it.icon) }),
+      el('span', { text: it.name }),
+      count != null ? el('span', { class: 'count', text: String(count) }) : null
+    ]);
+  }));
+}
+
+function updateToolStatus() {
+  const total = state.catalog.tools.length;
+  const ready = state.catalog.tools.filter(t => t.installed).length;
+  const s = $('#sideStatus');
+  s.className = 'side-status ' + (ready === 0 ? 'warn' : 'ok');
+  $('#sideStatusText').textContent = `${ready}/${total} tools ready`;
+}
+
+function updateTargetPill() {
+  $('#tpValue').textContent = state.activeTarget || 'none set';
+  const badge = $('#tpBadge');
+  if (state.activeTarget) { badge.textContent = 'Authorized'; badge.className = 'tp-badge ok'; }
+  else { badge.textContent = '—'; badge.className = 'tp-badge'; }
+}
+
+function navigate(id) {
+  state.view = id;
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.id === id));
+  const titles = { dashboard: 'Dashboard', ai: 'AI Assistant', settings: 'Settings' };
+  const cat = state.catalog.categories.find(c => c.id === id);
+  $('#viewTitle').textContent = titles[id] || (cat ? cat.name : id);
+  render();
+}
+
+// ================= ROUTER =================
+async function render() {
+  const v = $('#view');
+  v.replaceChildren(el('div', { class: 'empty', html: '<span class="spin"></span>' }));
+  const id = state.view;
+  if (id === 'dashboard') return renderDashboard(v);
+  if (id === 'ai') return renderAI(v);
+  if (id === 'settings') return renderSettings(v);
+  if (id === 'post') return renderPostExploit(v);
+  if (id === 'analyse') return renderAnalyse(v);
+  if (id === 'report') return renderReport(v);
+  return renderCategory(v, id);
+}
+
+// ================= DASHBOARD =================
+async function renderDashboard(v) {
+  state.scans = await Z.scans.list();
+  state.findings = await Z.findings.get();
+  const ready = state.catalog.tools.filter(t => t.installed).length;
+
+  const hero = el('div', { class: 'hero' }, [
+    el('div', { class: 'card glass hero-main' }, [
+      el('img', { class: 'hero-dragon', src: '../assets/dragon-icon.png', alt: '' }),
+      el('h1', { text: 'Test your own defenses.' }),
+      el('p', { text: 'Zudo orchestrates industry-standard security tools against the websites and software you own — recon, scanning, validation and reporting, with an AI assistant to explain every finding.' }),
+      el('div', {}, [
+        el('button', { class: 'btn btn-primary', html: icon('play') + ' Start a scan', onclick: () => navigate('scan') })
+      ])
+    ]),
+    el('div', { class: 'stat-tiles' }, [
+      tile('shield', ready + '/' + state.catalog.tools.length, 'Tools ready'),
+      tile('search', String(state.scans.length), 'Scans run'),
+      tile('alert', String(state.findings.length), 'Findings'),
+      tile('target', String(state.targets.length), 'Authorized targets')
+    ])
+  ]);
+
+  // category grid
+  const catGrid = el('div', { class: 'grid cards' }, state.catalog.categories.map(c => {
+    const tools = state.catalog.tools.filter(t => t.category === c.id);
+    const inst = tools.filter(t => t.installed).length;
+    return el('button', { class: 'card tool', style: 'text-align:left', onclick: () => navigate(c.id) }, [
+      el('div', { class: 'th' }, [
+        el('span', { class: 'ic', style: 'width:34px;height:34px;border-radius:9px;background:linear-gradient(180deg,var(--accent),var(--accent-2));display:grid;place-items:center', html: icon(CAT_ICON[c.id]) }),
+        el('span', { class: 'badge installed', text: inst + '/' + tools.length })
+      ]),
+      el('div', { class: 'tname', text: c.name }),
+      el('div', { class: 'tdesc', text: c.blurb })
+    ]);
+  }));
+
+  // recent scans
+  const recent = state.scans.slice(0, 6);
+  const recentNode = recent.length
+    ? el('table', { class: 'table' }, [
+      el('thead', {}, el('tr', {}, [th('Tool'), th('Target'), th('When'), th('Exit'), th('')])),
+      el('tbody', {}, recent.map(s => el('tr', {}, [
+        td(s.toolName), td(s.target), td(fmtAgo(s.startedAt)),
+        td(s.code === 0 ? '✓ 0' : String(s.code)),
+        el('td', {}, el('div', { class: 'row-actions' }, [
+          el('button', { class: 'btn btn-sm', text: 'View', onclick: () => viewScan(s.id) })
+        ]))
+      ])))
+    ])
+    : el('div', { class: 'empty', html: icon('search', 'ico') + '<div>No scans yet. Set a target and run your first scan.</div>' });
+
+  v.replaceChildren(
+    hero,
+    sectionHeader('Categories', 'Tools organized by phase of an engagement'),
+    catGrid,
+    el('div', { style: 'height:22px' }),
+    sectionHeader('Recent scans', recent.length ? 'Your latest activity' : ''),
+    el('div', { class: 'card' }, recentNode)
+  );
+}
+function tile(ic, num, lbl) {
+  return el('div', { class: 'tile' }, [
+    el('div', { class: 'ic', html: icon(ic) }),
+    el('div', { class: 'num', text: num }),
+    el('div', { class: 'lbl', text: lbl })
+  ]);
+}
+function sectionHeader(title, sub) {
+  return el('div', { class: 'section-h' }, [el('h2', { text: title }), sub ? el('div', { class: 'sub', text: sub }) : null]);
+}
+const th = (t) => el('th', { text: t });
+const td = (t) => el('td', { text: t });
+
+// ================= CATEGORY (recon/scan/exploit) =================
+function renderCategory(v, catId) {
+  const cat = state.catalog.categories.find(c => c.id === catId);
+  const tools = state.catalog.tools.filter(t => t.category === catId);
+  const nodes = [];
+
+  if (catId === 'exploit') {
+    nodes.push(el('div', { class: 'banner' }, [
+      el('span', { class: 'ico', html: icon('alert') }),
+      el('div', { html: '<strong>Authorized validation only.</strong> These tools actively attempt to exploit weaknesses. Only run them against systems you own or have explicit written permission to test. Zudo requires you to confirm ownership of each target.' })
+    ]));
+  } else {
+    nodes.push(el('div', { class: 'banner info' }, [
+      el('span', { class: 'ico', html: icon('shield') }),
+      el('div', { text: cat.blurb + ' Every scan runs only against targets you confirm you own or are authorized to test.' })
+    ]));
+  }
+
+  const grid = el('div', { class: 'grid cards' }, tools.map(t => el('div', { class: 'card tool' }, [
+    el('div', { class: 'th' }, [
+      el('div', { class: 'tname', text: t.name }),
+      el('span', { class: 'badge ' + (t.installed ? 'installed' : 'missing'), text: t.installed ? 'Installed' : 'Not found' })
+    ]),
+    el('div', { class: 'tdesc', text: t.desc }),
+    el('div', { class: 'trow' }, [
+      el('span', { class: 'badge risk-' + t.risk, text: t.risk }),
+      el('a', { class: 'risk-note', href: '#', onclick: (e) => { e.preventDefault(); Z.openExternal(t.docs); }, html: 'docs ' + icon('external', 'ico').replace('ico', 'ico" style="width:11px;height:11px;display:inline') })
+    ]),
+    el('div', { style: 'margin-top:4px' },
+      t.installed
+        ? el('button', { class: 'btn btn-primary btn-sm', html: icon('play') + ' Run', onclick: () => openRun(t) })
+        : el('button', { class: 'btn btn-sm', text: 'How to install', onclick: () => showInstall(t) })
+    )
+  ])));
+
+  nodes.push(grid);
+  v.replaceChildren(...nodes);
+}
+
+function showInstall(t) {
+  openModal(el('div', {}, [
+    el('h3', { text: 'Install ' + t.name }),
+    el('p', { class: 'muted', text: 'Zudo orchestrates this external tool. Install it, then re-check tools in Settings.' }),
+    el('div', { class: 'field' }, [
+      el('label', { text: 'Suggested command (' + state.info.platformKey + ')' }),
+      el('input', { class: 'input mono', value: t.install || 'See documentation', readonly: true, onclick: (e) => e.target.select() })
+    ]),
+    el('div', { class: 'modal-actions' }, [
+      el('button', { class: 'btn btn-ghost', text: 'Open docs', onclick: () => Z.openExternal(t.docs) }),
+      el('button', { class: 'btn btn-primary', text: 'Done', onclick: closeModal })
+    ])
+  ]));
+}
+
+// ================= RUN PANEL =================
+const runCtx = { runId: null, running: false, bodyEl: null };
+
+function openRun(tool) {
+  // ensure a target is set & authorized
+  if (!state.activeTarget) { openTargetManager(tool); return; }
+  const v = $('#view');
+  $('#viewTitle').textContent = 'Run · ' + tool.name;
+
+  const opts = {};
+  (tool.options || []).forEach(o => { opts[o.key] = o.default; });
+  const extraVal = { v: '' };
+
+  const form = el('div', { class: 'run-form' }, [
+    el('h3', { text: tool.name }),
+    el('div', { class: 'muted', style: 'font-size:12.5px;margin-bottom:6px', text: tool.desc }),
+    el('div', { class: 'field' }, [
+      el('label', { text: 'Target' }),
+      el('input', { class: 'input mono', id: 'runTarget', value: state.activeTarget })
+    ]),
+    ...(tool.options || []).map(o => optionField(o, opts)),
+    tool.requiresFlags ? el('div', { class: 'banner', style: 'margin:12px 0 0' }, [el('span', { class: 'ico', html: icon('alert') }), el('div', { text: 'This tool needs module/flags supplied below (see docs).' })]) : null,
+    el('div', { class: 'field' }, [
+      el('label', { text: 'Extra flags (optional)' }),
+      el('textarea', { class: 'input', id: 'runExtra', placeholder: tool.requiresFlags ? 'e.g. -l admin -P passwords.txt http-post-form "..."' : 'e.g. -p 80,443' })
+    ]),
+    el('div', { style: 'display:flex;gap:9px;margin-top:16px' }, [
+      el('button', { class: 'btn btn-primary', id: 'runGo', html: icon('play') + ' Run scan', onclick: () => startRun(tool) }),
+      el('button', { class: 'btn btn-danger', id: 'runStop', text: 'Stop', disabled: true, onclick: stopRun })
+    ]),
+    el('div', { class: 'help', html: 'Back to <a href="#" id="runBack">' + tool.category + '</a>' })
+  ]);
+
+  const console_ = el('div', { class: 'console' }, [
+    el('div', { class: 'console-head' }, [
+      el('div', { class: 'cmd', id: 'runCmd', text: 'Ready. Configure and press Run.' }),
+      el('div', { id: 'runLive' })
+    ]),
+    el('div', { class: 'console-body', id: 'runConsole' })
+  ]);
+
+  v.replaceChildren(el('div', { class: 'run-wrap' }, [form, console_]));
+  runCtx.bodyEl = $('#runConsole');
+  $('#runBack').addEventListener('click', (e) => { e.preventDefault(); navigate(tool.category); });
+  // keep opts in sync
+  form._opts = opts;
+}
+
+function optionField(o, opts) {
+  if (o.type === 'bool') {
+    const label = el('label', { class: 'check' }, [
+      el('input', { type: 'checkbox', checked: o.default, onchange: (e) => opts[o.key] = e.target.checked }),
+      el('span', { text: o.label })
+    ]);
+    return el('div', { class: 'field' }, label);
+  }
+  if (o.type === 'select') {
+    const sel = el('select', { class: 'input', onchange: (e) => opts[o.key] = e.target.value },
+      o.values.map(val => el('option', { value: val, selected: val === o.default, text: val === '' ? '(default)' : val })));
+    return el('div', { class: 'field' }, [el('label', { text: o.label }), sel]);
+  }
+  return el('div', { class: 'field' }, [
+    el('label', { text: o.label }),
+    el('input', { class: 'input mono', value: o.default || '', oninput: (e) => opts[o.key] = e.target.value })
+  ]);
+}
+
+async function startRun(tool) {
+  if (runCtx.running) return;
+  const target = $('#runTarget').value.trim();
+  if (!target) return toast('Target required', 'bad');
+  const chk = await Z.auth.check(target);
+  if (!chk.authorized) { confirmAuthorization(target, () => startRun(tool)); return; }
+
+  const opts = $('.run-form')._opts || {};
+  opts.extraFlags = $('#runExtra').value;
+
+  runCtx.bodyEl.textContent = '';
+  $('#runGo').disabled = true; $('#runStop').disabled = false;
+  runCtx.running = true;
+
+  const res = await Z.scan.run({ toolId: tool.id, target, options: opts });
+  if (!res.ok) {
+    runCtx.running = false; $('#runGo').disabled = false; $('#runStop').disabled = true;
+    if (res.error === 'NOT_AUTHORIZED') return confirmAuthorization(target, () => startRun(tool));
+    if (res.error === 'TOOL_NOT_INSTALLED') return toast(tool.name + ' is not installed.', 'bad');
+    appendConsole('\n[zudo] ' + res.error + '\n', 'err');
+    toast(res.error, 'bad');
+  }
+}
+
+function stopRun() { if (runCtx.runId) Z.scan.kill(runCtx.runId); }
+
+function onScanStarted({ runId, commandLine }) {
+  runCtx.runId = runId;
+  $('#runCmd') && ($('#runCmd').textContent = '$ ' + commandLine);
+  $('#runLive') && ($('#runLive').innerHTML = '<span class="live-dot"></span>');
+  appendConsole('[zudo] started: ' + commandLine + '\n', 'sys');
+}
+function onScanData({ runId, chunk, stream }) {
+  if (runId !== runCtx.runId) return;
+  appendConsole(chunk, stream === 'stderr' ? 'err' : '');
+}
+function onScanDone({ runId, code }) {
+  if (runId !== runCtx.runId) return;
+  appendConsole(`\n[zudo] finished (exit ${code})\n`, 'sys');
+  runCtx.running = false;
+  $('#runLive') && ($('#runLive').innerHTML = '');
+  $('#runGo') && ($('#runGo').disabled = false);
+  $('#runStop') && ($('#runStop').disabled = true);
+  toast('Scan finished (exit ' + code + ')', code === 0 ? 'good' : '');
+}
+function appendConsole(text, cls) {
+  if (!runCtx.bodyEl) return;
+  const span = el('span', { class: cls || '', text });
+  runCtx.bodyEl.appendChild(span);
+  runCtx.bodyEl.scrollTop = runCtx.bodyEl.scrollHeight;
+}
+
+// ================= AUTHORIZATION =================
+function confirmAuthorization(target, onDone) {
+  let checked = false;
+  const btn = el('button', { class: 'btn btn-primary', text: 'Confirm & authorize', disabled: true, onclick: async () => {
+    const r = await Z.auth.confirm(target);
+    if (r.ok) {
+      state.targets = r.targets; state.activeTarget = target;
+      updateTargetPill(); closeModal(); toast('Target authorized: ' + target, 'good');
+      if (onDone) onDone();
+    }
+  }});
+  openModal(el('div', {}, [
+    el('h3', { text: 'Confirm authorization' }),
+    el('p', { class: 'muted', html: 'You are about to run security tests against:<br><strong class="mono">' + esc(target) + '</strong>' }),
+    el('label', { class: 'check', style: 'margin-top:14px' }, [
+      el('input', { type: 'checkbox', onchange: (e) => { checked = e.target.checked; btn.disabled = !checked; } }),
+      el('span', { text: 'I own this target, or I have explicit written authorization to test it. I accept responsibility for this testing.' })
+    ]),
+    el('div', { class: 'modal-actions' }, [
+      el('button', { class: 'btn btn-ghost', text: 'Cancel', onclick: closeModal }),
+      btn
+    ])
+  ]));
+}
+
+function openTargetManager(thenOpenTool) {
+  const input = el('input', { class: 'input mono', placeholder: 'example.com  or  https://app.example.com  or  192.168.1.10' });
+  const list = el('div', { style: 'margin-top:12px;display:flex;flex-direction:column;gap:7px' },
+    state.targets.length ? state.targets.map(t => el('div', { class: 'ci', style: 'padding:9px 12px;display:flex;justify-content:space-between;align-items:center' }, [
+      el('span', { class: 'mono', text: t.target }),
+      el('button', { class: 'btn btn-sm', text: state.activeTarget === t.target ? 'Active' : 'Use', disabled: state.activeTarget === t.target, onclick: () => { state.activeTarget = t.target; updateTargetPill(); closeModal(); toast('Active target: ' + t.target); } })
+    ])) : [el('div', { class: 'muted', text: 'No authorized targets yet.' })]);
+
+  openModal(el('div', {}, [
+    el('h3', { text: 'Target & authorization' }),
+    el('p', { class: 'muted', text: 'Add a target you own or are authorized to test. You will confirm ownership before anything runs against it.' }),
+    el('div', { class: 'field' }, [el('label', { text: 'New target' }), input]),
+    el('div', { class: 'modal-actions', style: 'justify-content:flex-start;margin-top:12px' }, [
+      el('button', { class: 'btn btn-primary', text: 'Authorize target', onclick: () => {
+        const val = input.value.trim(); if (!val) return;
+        confirmAuthorization(val, () => { if (thenOpenTool) openRun(thenOpenTool); });
+      }})
+    ]),
+    el('div', { style: 'border-top:1px solid var(--line-soft);margin-top:8px;padding-top:10px' }, [
+      el('div', { class: 'muted', style: 'font-size:12px;margin-bottom:4px', text: 'Authorized targets' }),
+      list
+    ])
+  ]));
+}
+
+// ================= POST-EXPLOITATION (guided) =================
+function renderPostExploit(v) {
+  const KEY = 'zudo.post.' + (state.activeTarget || 'default');
+  const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+  const items = [
+    ['Document access path', 'Record exactly how access was gained (which finding, which parameter/port). Reproducibility is key for the report.'],
+    ['Assess impact, don’t pivot blindly', 'On your own systems, confirm what data/functions the access exposes. Avoid touching unrelated systems or real user data.'],
+    ['Check privilege level', 'Determine the privileges obtained (user vs admin/root) and whether escalation is possible via misconfig.'],
+    ['Look for sensitive data exposure', 'Config files, credentials, API keys, PII. Note where they live and whether they’re encrypted at rest.'],
+    ['Review persistence surfaces', 'Identify where an attacker could persist (cron, services, webshells) so you can harden them — do not install any.'],
+    ['Clean up test artifacts', 'Remove any files/accounts you created during testing. Restore any changed configuration.'],
+    ['Capture evidence for findings', 'Screenshots and command output for each issue. Add them as findings in Analyse → Report.']
+  ];
+  const nodes = items.map(([t, d], i) => {
+    const id = 'pe' + i;
+    return el('label', { class: 'ci' }, [
+      el('input', { type: 'checkbox', checked: !!saved[id], onchange: (e) => { saved[id] = e.target.checked; localStorage.setItem(KEY, JSON.stringify(saved)); } }),
+      el('div', {}, [el('div', { class: 't', text: t }), el('div', { class: 'd', text: d })])
+    ]);
+  });
+  v.replaceChildren(
+    el('div', { class: 'banner info' }, [el('span', { class: 'ico', html: icon('lock') }), el('div', { html: 'Post-exploitation in Zudo is a <strong>guided verification checklist</strong>, not automated attacks. Use it to measure and document the impact of a confirmed issue on your own systems, then harden them.' })]),
+    sectionHeader('Verification checklist' + (state.activeTarget ? ' · ' + state.activeTarget : ''), 'Saved locally per target'),
+    el('div', { class: 'checklist' }, nodes)
+  );
+}
+
+// ================= ANALYSE =================
+async function renderAnalyse(v) {
+  state.scans = await Z.scans.list();
+  const hasKey = (await Z.settings.hasApiKey()).hasApiKey;
+
+  const left = el('div', { class: 'card', style: 'max-height:calc(100vh - 180px);overflow:auto' }, [
+    sectionHeader('Scans', 'Pick one to review or analyse'),
+    state.scans.length ? el('table', { class: 'table' }, [
+      el('thead', {}, el('tr', {}, [th('Tool'), th('Target'), th('When'), th('')])),
+      el('tbody', {}, state.scans.map(s => el('tr', {}, [
+        td(s.toolName), td(s.target), td(fmtAgo(s.startedAt)),
+        el('td', {}, el('div', { class: 'row-actions' }, [
+          el('button', { class: 'btn btn-sm', text: 'Output', onclick: () => viewScan(s.id) }),
+          el('button', { class: 'btn btn-sm btn-primary', html: icon('sparkle') + ' AI', onclick: () => analyseScan(s.id, hasKey) })
+        ]))
+      ])))
+    ]) : el('div', { class: 'empty', html: icon('chart', 'ico') + '<div>No scans to analyse yet.</div>' })
+  ]);
+
+  const right = el('div', { class: 'card', id: 'analyseOut' }, [
+    el('div', { class: 'empty', html: icon('sparkle', 'ico') + '<div>Select a scan and press <strong>AI</strong> for an explained, severity-rated breakdown with remediation.</div>' })
+  ]);
+
+  v.replaceChildren(el('div', { class: 'grid', style: 'grid-template-columns:1fr 1fr;align-items:start' }, [left, right]));
+}
+
+async function analyseScan(id, hasKey) {
+  if (!hasKey) { toast('Add your Anthropic API key in Settings first.', 'bad'); navigate('settings'); return; }
+  const out = $('#analyseOut');
+  out.replaceChildren(el('div', { class: 'empty', html: '<span class="spin"></span><div style="margin-top:8px">Analysing with Claude…</div>' }));
+  const r = await Z.ai.analyzeScan({ scanId: id, model: state.settings.anthropicModel });
+  if (!r.ok) { out.replaceChildren(el('div', { class: 'banner' }, [el('span', { class: 'ico', html: icon('alert') }), el('div', { text: r.error })])); return; }
+  out.replaceChildren(
+    el('div', { class: 'section-h' }, [el('h2', { text: 'AI analysis' }), el('button', { class: 'btn btn-sm', text: 'Add as finding', onclick: () => addFindingFrom(id, r.text) })]),
+    el('div', { class: 'msg ai', style: 'max-width:100%', html: md(r.text) })
+  );
+}
+
+async function addFindingFrom(scanId, text) {
+  const scan = await Z.scans.get(scanId);
+  state.findings = await Z.findings.get();
+  state.findings.push({
+    id: 'f' + Date.now(), title: scan.toolName + ' findings — ' + scan.target,
+    severity: 'medium', target: scan.target, tool: scan.toolName,
+    description: text.slice(0, 4000), evidence: (scan.output || '').slice(0, 1500), remediation: ''
+  });
+  await Z.findings.set(state.findings);
+  toast('Added to report findings', 'good');
+}
+
+async function viewScan(id) {
+  const s = await Z.scans.get(id);
+  openModal(el('div', { style: 'width:min(760px,94vw)' }, [
+    el('h3', { text: s.toolName + ' · ' + s.target }),
+    el('div', { class: 'muted', style: 'font-size:12px', text: fmtTime(s.startedAt) + ' · exit ' + s.code }),
+    el('div', { class: 'console', style: 'margin-top:12px;height:50vh' }, [
+      el('div', { class: 'console-head' }, el('div', { class: 'cmd', text: '$ ' + s.commandLine })),
+      el('div', { class: 'console-body', text: s.output || '(no output)' })
+    ]),
+    el('div', { class: 'modal-actions' }, [
+      el('button', { class: 'btn btn-danger', html: icon('trash') + ' Delete', onclick: async () => { await Z.scans.del(id); closeModal(); toast('Scan deleted'); if (state.view === 'analyse' || state.view === 'dashboard') render(); } }),
+      el('button', { class: 'btn btn-primary', text: 'Close', onclick: closeModal })
+    ])
+  ]));
+}
+
+// ================= REPORT =================
+async function renderReport(v) {
+  state.findings = await Z.findings.get();
+  const meta = JSON.parse(localStorage.getItem('zudo.reportMeta') || '{}');
+  if (!meta.target && state.activeTarget) meta.target = state.activeTarget;
+  if (!meta.date) meta.date = new Date().toISOString().slice(0, 10);
+  const save = () => localStorage.setItem('zudo.reportMeta', JSON.stringify(meta));
+
+  const metaForm = el('div', { class: 'card' }, [
+    sectionHeader('Report details', ''),
+    el('div', { class: 'form-grid' }, [
+      field('Title', meta.title || 'Penetration Test Report', (x) => { meta.title = x; save(); }),
+      field('Target', meta.target || '', (x) => { meta.target = x; save(); }),
+      field('Assessor', meta.assessor || '', (x) => { meta.assessor = x; save(); }),
+      field('Date', meta.date, (x) => { meta.date = x; save(); })
+    ]),
+    el('div', { class: 'field' }, [
+      el('label', { text: 'Executive summary (optional)' }),
+      el('textarea', { class: 'input', style: 'font-family:inherit', placeholder: 'Leave blank to auto-generate from findings.', oninput: (e) => { meta.summary = e.target.value; save(); }, text: meta.summary || '' })
+    ])
+  ]);
+
+  const findingsCard = el('div', { class: 'card' }, [
+    el('div', { class: 'section-h' }, [el('h2', { text: 'Findings (' + state.findings.length + ')' }), el('button', { class: 'btn btn-sm', text: '+ Add finding', onclick: () => editFinding(null) })]),
+    state.findings.length ? el('div', { class: 'grid', style: 'gap:10px' }, state.findings.map(f => el('div', { class: 'card', style: 'padding:13px 15px;border-left:3px solid var(--accent)' }, [
+      el('div', { style: 'display:flex;justify-content:space-between;gap:8px;align-items:center' }, [
+        el('div', { style: 'font-weight:700', text: f.title }),
+        el('span', { class: 'badge', style: sevStyle(f.severity), text: (f.severity || 'info').toUpperCase() })
+      ]),
+      el('div', { class: 'muted', style: 'font-size:12.5px;margin:4px 0', text: (f.target || '') + (f.tool ? ' · ' + f.tool : '') }),
+      el('div', { class: 'row-actions' }, [
+        el('button', { class: 'btn btn-sm', text: 'Edit', onclick: () => editFinding(f) }),
+        el('button', { class: 'btn btn-sm btn-danger', text: 'Remove', onclick: async () => { state.findings = state.findings.filter(x => x.id !== f.id); await Z.findings.set(state.findings); render(); } })
+      ])
+    ]))) : el('div', { class: 'empty', html: icon('doc', 'ico') + '<div>No findings yet. Add them here or from Analyse.</div>' })
+  ]);
+
+  const exportBar = el('div', { class: 'card', style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap' }, [
+    el('div', { style: 'font-weight:600' }, 'Export report:'),
+    el('button', { class: 'btn', text: 'Markdown', onclick: () => exportReport(meta, 'md') }),
+    el('button', { class: 'btn', text: 'HTML', onclick: () => exportReport(meta, 'html') }),
+    el('button', { class: 'btn btn-primary', html: icon('doc') + ' PDF', onclick: () => exportReport(meta, 'pdf') }),
+    el('button', { class: 'btn btn-ghost', text: 'Preview', onclick: () => previewReport(meta) })
+  ]);
+
+  v.replaceChildren(metaForm, el('div', { style: 'height:16px' }), findingsCard, el('div', { style: 'height:16px' }), exportBar);
+}
+
+function sevStyle(sev) {
+  const c = { critical: '#ff4d6d', high: '#ff7a45', medium: '#ffc53d', low: '#4d7cff', info: '#8aa0c2' }[(sev || 'info').toLowerCase()] || '#8aa0c2';
+  return `background:${c}1a;color:${c};border-color:${c}66`;
+}
+function field(label, value, oninput) {
+  return el('div', { class: 'field' }, [el('label', { text: label }), el('input', { class: 'input', value: value || '', oninput: (e) => oninput(e.target.value) })]);
+}
+
+function editFinding(f) {
+  const isNew = !f;
+  f = f || { id: 'f' + Date.now(), severity: 'medium', target: state.activeTarget || '' };
+  const d = { ...f };
+  const sevSel = el('select', { class: 'input', onchange: (e) => d.severity = e.target.value },
+    ['critical', 'high', 'medium', 'low', 'info'].map(s => el('option', { value: s, selected: s === (d.severity || 'medium'), text: s })));
+  openModal(el('div', { style: 'width:min(640px,94vw)' }, [
+    el('h3', { text: isNew ? 'Add finding' : 'Edit finding' }),
+    el('div', { class: 'form-grid' }, [
+      el('div', { class: 'field' }, [el('label', { text: 'Title' }), el('input', { class: 'input', value: d.title || '', oninput: (e) => d.title = e.target.value })]),
+      el('div', { class: 'field' }, [el('label', { text: 'Severity' }), sevSel])
+    ]),
+    el('div', { class: 'form-grid' }, [
+      el('div', { class: 'field' }, [el('label', { text: 'Affected target' }), el('input', { class: 'input', value: d.target || '', oninput: (e) => d.target = e.target.value })]),
+      el('div', { class: 'field' }, [el('label', { text: 'Discovered with' }), el('input', { class: 'input', value: d.tool || '', oninput: (e) => d.tool = e.target.value })])
+    ]),
+    el('div', { class: 'field' }, [el('label', { text: 'Description' }), el('textarea', { class: 'input', style: 'font-family:inherit', text: d.description || '', oninput: (e) => d.description = e.target.value })]),
+    el('div', { class: 'field' }, [el('label', { text: 'Evidence' }), el('textarea', { class: 'input', text: d.evidence || '', oninput: (e) => d.evidence = e.target.value })]),
+    el('div', { class: 'field' }, [el('label', { text: 'Remediation' }), el('textarea', { class: 'input', style: 'font-family:inherit', text: d.remediation || '', oninput: (e) => d.remediation = e.target.value })]),
+    el('div', { class: 'modal-actions' }, [
+      el('button', { class: 'btn btn-ghost', text: 'Cancel', onclick: closeModal }),
+      el('button', { class: 'btn btn-primary', text: 'Save finding', onclick: async () => {
+        state.findings = await Z.findings.get();
+        const idx = state.findings.findIndex(x => x.id === d.id);
+        if (idx >= 0) state.findings[idx] = d; else state.findings.push(d);
+        await Z.findings.set(state.findings);
+        closeModal(); render();
+      }})
+    ])
+  ]));
+}
+
+async function exportReport(meta, format) {
+  const r = await Z.report.export({ meta, format });
+  if (r.ok) { toast('Saved: ' + r.filePath, 'good'); Z.showInFolder(r.filePath); }
+  else if (!r.canceled) toast('Export failed: ' + (r.error || ''), 'bad');
+}
+async function previewReport(meta) {
+  const r = await Z.report.build({ meta, format: 'html' });
+  const w = window.open('', '_blank');
+  if (w) { w.document.write(r.content); w.document.close(); }
+  else toast('Popup blocked — use Export instead.', 'bad');
+}
+
+// ================= AI ASSISTANT =================
+const chat = { messages: [], streaming: false };
+async function renderAI(v) {
+  const hasKey = (await Z.settings.hasApiKey()).hasApiKey;
+  const body = el('div', { class: 'chat-body', id: 'chatBody' });
+  const ta = el('textarea', { placeholder: hasKey ? 'Ask about a finding, a CVE, how to fix something…' : 'Add your Anthropic API key in Settings to enable the assistant.', rows: 1, disabled: !hasKey });
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(ta); } });
+  const sendBtn = el('button', { class: 'btn btn-primary', html: icon('sparkle'), disabled: !hasKey, onclick: () => sendChat(ta) });
+
+  const wrap = el('div', { class: 'chat' }, [
+    body,
+    el('div', { class: 'chat-input' }, [ta, sendBtn])
+  ]);
+  v.replaceChildren(wrap);
+  renderChat();
+
+  if (!hasKey) {
+    body.replaceChildren(el('div', { class: 'chat-empty' }, [
+      el('img', { src: '../assets/dragon-icon.png' }),
+      el('div', { html: '<strong>Zudo AI Assistant</strong><br>Powered by Claude. Add your Anthropic API key in Settings to turn it on.' }),
+      el('button', { class: 'btn btn-primary', style: 'margin-top:12px', text: 'Open Settings', onclick: () => navigate('settings') })
+    ]));
+  }
+}
+
+function renderChat() {
+  const body = $('#chatBody'); if (!body) return;
+  if (!chat.messages.length) {
+    body.replaceChildren(el('div', { class: 'chat-empty' }, [
+      el('img', { src: '../assets/dragon-icon.png' }),
+      el('div', { html: '<strong>How can I help secure your systems?</strong><br>I can explain findings, rate severity, and suggest fixes.' }),
+      el('div', { class: 'suggest' }, [
+        chip('Explain what an open port 22 means'),
+        chip('How do I fix a missing HSTS header?'),
+        chip('What should I test on my login page?')
+      ])
+    ]));
+    return;
+  }
+  body.replaceChildren(...chat.messages.map(m => el('div', { class: 'msg ' + (m.role === 'user' ? 'user' : 'ai'), html: m.role === 'user' ? esc(m.content) : md(m.content) })));
+  body.scrollTop = body.scrollHeight;
+}
+function chip(text) { return el('button', { class: 'chip', text, onclick: () => { const ta = $('.chat-input textarea'); ta.value = text; sendChat(ta); } }); }
+
+async function sendChat(ta) {
+  const text = ta.value.trim();
+  if (!text || chat.streaming) return;
+  ta.value = '';
+  chat.messages.push({ role: 'user', content: text });
+  chat.messages.push({ role: 'assistant', content: '' });
+  renderChat();
+  const aiIdx = chat.messages.length - 1;
+  chat.streaming = true;
+
+  let context = '';
+  if (state.activeTarget) context = 'Active target under test: ' + state.activeTarget;
+
+  const off = Z.ai.onDelta(({ delta }) => {
+    chat.messages[aiIdx].content += delta;
+    const body = $('#chatBody');
+    if (body && body.lastChild) body.lastChild.innerHTML = md(chat.messages[aiIdx].content);
+    if (body) body.scrollTop = body.scrollHeight;
+  });
+
+  const msgs = chat.messages.slice(0, -1).map(m => ({ role: m.role, content: m.content }));
+  const r = await Z.ai.chat({ messages: msgs, context, model: state.settings.anthropicModel });
+  off && off();
+  chat.streaming = false;
+  if (!r.ok) {
+    chat.messages[aiIdx].content = '⚠️ ' + (r.error || 'Request failed') + (r.error === 'NO_API_KEY' ? ' — add your key in Settings.' : '');
+    renderChat();
+  }
+}
+
+// ================= AUTO-UPDATE UI =================
+function onUpdateStatus(s) {
+  if (!s) return;
+  state.update = { ...(state.update || {}), ...s };
+  // refresh settings view if open
+  if (state.view === 'settings') { const box = document.getElementById('updateBox'); if (box) renderUpdateBox(box); }
+  // global banner only when a new version is downloaded and ready
+  let bar = document.getElementById('updateBar');
+  if (s.status === 'ready') {
+    if (!bar) {
+      bar = el('div', { id: 'updateBar', style: 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:70;display:flex;gap:12px;align-items:center;background:linear-gradient(180deg,var(--accent),var(--accent-2));color:#fff;padding:11px 16px;border-radius:12px;box-shadow:var(--shadow)' }, [
+        el('span', { html: icon('sparkle') + ' Update ' + (s.info && s.info.version ? 'v' + s.info.version + ' ' : '') + 'ready' }),
+        el('button', { class: 'btn btn-sm', style: 'background:#ffffff22;border-color:#ffffff55;color:#fff', text: 'Restart & install', onclick: () => Z.update.install() })
+      ]);
+      document.body.appendChild(bar);
+    }
+  } else if (bar) { bar.remove(); }
+}
+
+function renderUpdateBox(box) {
+  const u = state.update || {};
+  const label = {
+    checking: 'Checking for updates…', current: 'You’re on the latest version.',
+    available: 'Update available — downloading…', downloading: 'Downloading update… ' + (u.progress || 0) + '%',
+    ready: 'Update v' + ((u.info && u.info.version) || '') + ' downloaded — ready to install.',
+    error: 'Update check failed: ' + (u.error || ''), idle: ''
+  }[u.status] || '';
+  box.replaceChildren(...[
+    el('div', { style: 'display:flex;align-items:center;gap:10px;flex-wrap:wrap' }, [
+      el('div', { style: 'font-weight:600' }, 'Version ' + (u.version || state.info.version)),
+      u.supported === false ? el('span', { class: 'muted', style: 'font-size:12.5px', text: '(auto-update active only in the installed app)' }) : null
+    ]),
+    label ? el('div', { class: 'muted', style: 'margin-top:4px;font-size:12.8px', text: label }) : null,
+    el('div', { style: 'display:flex;gap:9px;margin-top:12px' }, [
+      el('button', { class: 'btn', html: icon('refresh') + ' Check for updates', onclick: async () => { const r = await Z.update.check(); if (!r.ok) toast(r.error, 'bad'); } }),
+      (u.status === 'ready') ? el('button', { class: 'btn btn-primary', text: 'Restart & install', onclick: () => Z.update.install() }) : null
+    ])
+  ].filter(Boolean));
+}
+
+// ================= SETTINGS =================
+async function renderSettings(v) {
+  state.settings = await Z.settings.get();
+  const models = [
+    ['claude-opus-5-5', 'Claude Opus 5.5 — most capable (recommended)'],
+    ['claude-sonnet-5-5', 'Claude Sonnet 5.5 — fast & balanced'],
+    ['claude-haiku-5-5', 'Claude Haiku 5.5 — fastest & cheapest']
+  ];
+  const keyInput = el('input', { class: 'input mono', type: 'password', placeholder: state.settings.hasApiKey ? '•••••••••• (saved)' : 'sk-ant-...' });
+  const modelSel = el('select', { class: 'input', onchange: async (e) => { await Z.settings.set({ anthropicModel: e.target.value }); state.settings.anthropicModel = e.target.value; toast('Model set'); } },
+    models.map(([id, label]) => el('option', { value: id, selected: id === state.settings.anthropicModel, text: label })));
+
+  v.replaceChildren(
+    el('div', { class: 'card', style: 'max-width:720px' }, [
+      sectionHeader('AI assistant (Claude)', 'Your key is stored encrypted on this device and used only to call the Anthropic API.'),
+      el('div', { class: 'field' }, [
+        el('label', { text: 'Anthropic API key' }),
+        keyInput,
+        el('div', { class: 'help', html: 'Get a key at <a href="#" id="getKey">console.anthropic.com</a>. Stored with OS-level encryption (safeStorage).' })
+      ]),
+      el('div', { class: 'field' }, [el('label', { text: 'Model' }), modelSel]),
+      el('div', { style: 'display:flex;gap:9px;margin-top:14px' }, [
+        el('button', { class: 'btn btn-primary', text: 'Save key', onclick: async () => {
+          const val = keyInput.value.trim(); if (!val) return toast('Enter a key', 'bad');
+          await Z.settings.setApiKey(val); keyInput.value = ''; state.settings.hasApiKey = true;
+          toast('API key saved', 'good');
+        }}),
+        el('button', { class: 'btn', text: 'Test connection', onclick: async () => {
+          toast('Testing…'); const r = await Z.ai.test({ model: state.settings.anthropicModel });
+          toast(r.ok ? 'Connection OK ✓' : 'Failed: ' + r.error, r.ok ? 'good' : 'bad');
+        }}),
+        state.settings.hasApiKey ? el('button', { class: 'btn btn-danger', text: 'Remove key', onclick: async () => { await Z.settings.setApiKey(''); state.settings.hasApiKey = false; toast('Key removed'); renderSettings(v); } }) : null
+      ])
+    ]),
+    el('div', { style: 'height:16px' }),
+    el('div', { class: 'card', style: 'max-width:720px' }, [
+      sectionHeader('Tools', 'Zudo orchestrates external CLI tools. Install the ones you need, then re-check.'),
+      el('div', { style: 'display:flex;gap:9px;align-items:center' }, [
+        el('button', { class: 'btn', html: icon('refresh') + ' Re-check installed tools', onclick: async () => {
+          const upd = await Z.recheckTools();
+          const map = Object.fromEntries(upd.map(u => [u.id, u.installed]));
+          state.catalog.tools.forEach(t => { if (map[t.id] != null) t.installed = map[t.id]; });
+          updateToolStatus(); buildNav(); navigate('settings');
+          toast('Tools re-checked', 'good');
+        }}),
+        el('div', { class: 'muted', text: state.catalog.tools.filter(t => t.installed).length + ' of ' + state.catalog.tools.length + ' detected' })
+      ])
+    ]),
+    el('div', { style: 'height:16px' }),
+    el('div', { class: 'card', style: 'max-width:720px' }, [
+      sectionHeader('Updates', 'Zudo updates itself automatically from GitHub Releases.'),
+      el('div', { id: 'updateBox' })
+    ]),
+    el('div', { style: 'height:16px' }),
+    el('div', { class: 'card', style: 'max-width:720px' }, [
+      sectionHeader('About', ''),
+      el('div', { class: 'muted', html: `Zudo v${state.info.version} — Penetration Testing Framework.<br>An orchestration dashboard for authorized security testing of your own assets. Discover · Exploit · Secure.` })
+    ])
+  );
+  $('#getKey') && $('#getKey').addEventListener('click', (e) => { e.preventDefault(); Z.openExternal('https://console.anthropic.com/settings/keys'); });
+  try { state.update = await Z.update.state(); } catch (_) {}
+  const ub = $('#updateBox'); if (ub) renderUpdateBox(ub);
+}
+
+// go
+init().catch(err => {
+  document.getElementById('view').innerHTML = '<div class="empty"><div>Failed to start: ' + esc(err.message) + '</div></div>';
+});

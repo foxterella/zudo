@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <title>Zudo</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <img class="brand-logo" src="../assets/dragon-128.png" alt="Zudo" />
+        <div class="brand-text">
+          <div class="brand-name">ZUDO</div>
+          <div class="brand-tag">Pentest Framework</div>
+        </div>
+      </div>
+      <nav class="nav" id="nav"></nav>
+      <div class="side-foot">
+        <div class="side-status" id="sideStatus">
+          <span class="dot"></span><span id="sideStatusText">Checking tools…</span>
+        </div>
+        <div class="side-ver" id="sideVer"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title" id="viewTitle">Dashboard</div>
+        <div class="topbar-target">
+          <div class="target-pill" id="targetPill" title="Active target">
+            <span class="tp-label">Target</span>
+            <span class="tp-value" id="tpValue">none set</span>
+            <span class="tp-badge" id="tpBadge">—</span>
+          </div>
+          <button class="btn btn-ghost" id="changeTargetBtn">Set target</button>
+        </div>
+      </header>
+      <section class="view" id="view"></section>
+    </main>
+  </div>
+
+  <!-- Authorization / target modal -->
+  <div class="modal-backdrop" id="modalBackdrop" hidden>
+    <div class="modal" id="modal"></div>
+  </div>
+
+  <div class="toast-wrap" id="toasts"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

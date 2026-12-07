@@ -1,0 +1,29 @@
+Zudo — Penetration Testing Framework
+Copyright © 2026 Christopher. All rights reserved.
+
+PERSONAL / AUTHORIZED USE LICENSE
+
+This software is provided for the owner's personal use to perform security
+testing against systems that the owner owns or is explicitly authorized in
+writing to test.
+
+1. Authorized use only. You may use Zudo solely to test the security of
+   computer systems, networks, websites and software that you own or for which
+   you have obtained explicit, documented authorization from the owner.
+
+2. Prohibited use. You may NOT use Zudo to access, scan, attack, disrupt or
+   test any system without authorization. Unauthorized access to computer
+   systems is illegal in most jurisdictions (e.g. the U.S. Computer Fraud and
+   Abuse Act, the U.K. Computer Misuse Act, and similar laws worldwide).
+
+3. Third-party tools. Zudo orchestrates independent, third-party open-source
+   tools (nmap, nikto, nuclei, sqlmap, etc.). Those tools are the property of
+   their respective authors and are governed by their own licenses. Zudo does
+   not distribute them; you install them yourself.
+
+4. No warranty. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+   EXPRESS OR IMPLIED. THE AUTHOR IS NOT LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY ARISING FROM THE USE OF THIS SOFTWARE. You are solely responsible
+   for ensuring your testing is lawful and authorized.
+
+By using Zudo you accept these terms.
