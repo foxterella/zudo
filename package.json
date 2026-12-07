@@ -1,7 +1,7 @@
 {
   "name": "zudo",
   "productName": "Zudo",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Zudo — Penetration Testing Framework. An authorized security-testing orchestration dashboard for your own websites and software.",
   "author": {
     "name": "Christopher"

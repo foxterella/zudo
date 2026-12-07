@@ -72,7 +72,7 @@ a{color:var(--accent)}
 .side-ver{font-size:10.5px;color:#4a5a78;margin-top:4px}
 
 /* ---------- Main ---------- */
-.main{display:flex;flex-direction:column;min-width:0}
+.main{display:flex;flex-direction:column;min-width:0;min-height:0;height:100vh;overflow:hidden}
 .topbar{
   height:64px;flex:0 0 64px;display:flex;align-items:center;justify-content:space-between;
   padding:0 26px;border-bottom:1px solid var(--line-soft);
