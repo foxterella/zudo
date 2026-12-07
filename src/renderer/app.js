@@ -42,7 +42,12 @@ const I = {
   trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
   sparkle: '<path d="M12 2l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>',
-  external: '<path d="M14 3h7v7M21 3l-9 9M5 5h5M5 5v14h14v-5"/>'
+  external: '<path d="M14 3h7v7M21 3l-9 9M5 5h5M5 5v14h14v-5"/>',
+  check: '<path d="M20 6L9 17l-5-5"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+  box: '<path d="M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8"/>',
+  wand: '<path d="M15 4V2M15 10V8M11 6H9M21 6h-2M18 9l1.5 1.5M18 3l1.5-1.5M4 20l9-9M12.5 6.5L17 11"/>',
+  close: '<path d="M18 6L6 18M6 6l12 12"/>'
 };
 function icon(name, cls = 'ico') {
   return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${I[name] || ''}</svg>`;
@@ -80,6 +85,59 @@ function md(src) {
   return h;
 }
 
+// ================= LEFT SCROLLBAR =================
+function setupLeftScrollbar() {
+  const view = $('#view'), track = $('#lscrollTrack'), thumb = $('#lscrollThumb'),
+        up = $('#lscrollUp'), down = $('#lscrollDown'), bar = $('#lscroll');
+  if (!view || !track || !thumb) return;
+
+  function update() {
+    const sh = view.scrollHeight, ch = view.clientHeight;
+    if (sh <= ch + 2) { bar.classList.add('hidden'); return; }
+    bar.classList.remove('hidden');
+    const trackH = track.clientHeight;
+    const thumbH = Math.max(28, Math.round(trackH * ch / sh));
+    const maxTop = trackH - thumbH;
+    const frac = view.scrollTop / (sh - ch);
+    thumb.style.height = thumbH + 'px';
+    thumb.style.top = Math.round(maxTop * frac) + 'px';
+  }
+  Z._updateLScroll = update;
+
+  const step = () => Math.max(60, view.clientHeight * 0.85);
+  up.addEventListener('click', () => view.scrollBy({ top: -step(), behavior: 'smooth' }));
+  down.addEventListener('click', () => view.scrollBy({ top: step(), behavior: 'smooth' }));
+  view.addEventListener('scroll', update, { passive: true });
+  window.addEventListener('resize', update);
+
+  // click on track to page toward the click
+  track.addEventListener('mousedown', (e) => {
+    if (e.target === thumb) return;
+    const r = track.getBoundingClientRect();
+    view.scrollBy({ top: (e.clientY < r.top + thumb.offsetTop ? -1 : 1) * view.clientHeight * 0.9, behavior: 'smooth' });
+  });
+
+  // drag the thumb
+  let drag = null;
+  thumb.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    drag = { y: e.clientY, top: thumb.offsetTop };
+    document.body.style.cursor = 'grabbing';
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    const trackH = track.clientHeight, thumbH = thumb.offsetHeight, maxTop = trackH - thumbH;
+    const newTop = Math.min(maxTop, Math.max(0, drag.top + (e.clientY - drag.y)));
+    const sh = view.scrollHeight, ch = view.clientHeight;
+    view.scrollTop = (newTop / maxTop) * (sh - ch);
+  });
+  window.addEventListener('mouseup', () => { if (drag) { drag = null; document.body.style.cursor = ''; } });
+
+  // keep in sync when the view's content changes
+  new MutationObserver(update).observe(view, { childList: true, subtree: true });
+  update();
+}
+
 // ================= INIT =================
 async function init() {
   state.info = await Z.info();
@@ -92,6 +150,7 @@ async function init() {
   buildNav();
   updateToolStatus();
   updateTargetPill();
+  setupLeftScrollbar();
 
   $('#changeTargetBtn').addEventListener('click', openTargetManager);
 
@@ -105,6 +164,12 @@ async function init() {
   try { state.update = await Z.update.state(); onUpdateStatus(state.update); } catch (_) {}
 
   navigate('dashboard');
+
+  // first-run setup wizard
+  try {
+    const setup = await Z.setup.state();
+    if (setup.firstRun) openWizard();
+  } catch (_) {}
 }
 
 function buildNav() {
@@ -827,7 +892,8 @@ async function renderSettings(v) {
     el('div', { style: 'height:16px' }),
     el('div', { class: 'card', style: 'max-width:720px' }, [
       sectionHeader('Tools', 'Zudo orchestrates external CLI tools. Install the ones you need, then re-check.'),
-      el('div', { style: 'display:flex;gap:9px;align-items:center' }, [
+      el('div', { style: 'display:flex;gap:9px;align-items:center;flex-wrap:wrap' }, [
+        el('button', { class: 'btn btn-primary', html: icon('box') + ' Run setup wizard', onclick: () => openWizard(true) }),
         el('button', { class: 'btn', html: icon('refresh') + ' Re-check installed tools', onclick: async () => {
           const upd = await Z.recheckTools();
           const map = Object.fromEntries(upd.map(u => [u.id, u.installed]));
@@ -852,6 +918,252 @@ async function renderSettings(v) {
   $('#getKey') && $('#getKey').addEventListener('click', (e) => { e.preventDefault(); Z.openExternal('https://console.anthropic.com/settings/keys'); });
   try { state.update = await Z.update.state(); } catch (_) {}
   const ub = $('#updateBox'); if (ub) renderUpdateBox(ub);
+}
+
+// ================= SETUP WIZARD =================
+const wiz = { state: null, step: 0, selected: new Set(), results: [], offs: [] };
+
+function catName(id) {
+  const c = (state.catalog && state.catalog.categories || []).find(x => x.id === id);
+  return c ? c.name : id;
+}
+
+async function openWizard(force) {
+  wiz.state = await Z.setup.state();
+  wiz.step = 0;
+  wiz.selected = new Set();
+  wiz.results = [];
+  // default: check every tool that isn't installed and can be auto-installed
+  wiz.state.plan.forEach(p => { if (!p.installed && p.autoInstallable) wiz.selected.add(p.id); });
+  renderWizard();
+}
+
+function closeWizard() {
+  wiz.offs.forEach(off => off && off()); wiz.offs = [];
+  $('#wizardHost').replaceChildren();
+}
+
+function wizShell(bodyNodes, footNodes) {
+  const dots = [0, 1, 2, 3].map(i => el('span', { class: 'dot' + (i === wiz.step ? ' on' : '') }));
+  const host = $('#wizardHost');
+  host.replaceChildren(el('div', { class: 'wiz-backdrop' }, [
+    el('div', { class: 'wiz' }, [
+      el('div', { class: 'wiz-head' }, [
+        el('img', { src: '../assets/dragon-128.png', alt: '' }),
+        el('div', {}, [el('div', { class: 't', text: 'Zudo Setup' }), el('div', { class: 's', text: 'Install your pentest toolkit' })]),
+        el('div', { class: 'wiz-steps' }, dots)
+      ]),
+      el('div', { class: 'wiz-body', id: 'wizBody' }, bodyNodes),
+      el('div', { class: 'wiz-foot' }, footNodes)
+    ])
+  ]));
+}
+
+function renderWizard() {
+  if (wiz.step === 0) return wizWelcome();
+  if (wiz.step === 1) return wizSelect();
+  if (wiz.step === 2) return wizInstall();
+  if (wiz.step === 3) return wizDone();
+}
+
+function wizWelcome() {
+  const feats = [
+    ['box', 'One-click toolkit', 'Zudo installs industry-standard tools (nmap, nuclei, sqlmap, ffuf and more) for you.'],
+    ['shield', 'You stay in control', 'Pick exactly what to install. Everything comes from each tool’s official source.'],
+    ['wand', 'Operational, not just installed', 'Tools that need extra setup (templates, wordlists, keys) are flagged and configured.'],
+    ['sparkle', 'AI assistance', 'Claude explains findings and writes your reports — add your key in Settings.']
+  ];
+  const mgr = wiz.state.managers;
+  const mgrList = Object.entries(mgr).filter(([, v]) => v).map(([k]) => k);
+  wizShell([
+    el('h2', { text: 'Welcome to Zudo' }),
+    el('p', { class: 'lead', text: 'Zudo orchestrates a full penetration-testing toolkit against the websites and software you own. This wizard installs the tools you need so you can start testing right away.' }),
+    el('div', { class: 'wiz-feat' }, feats.map(([ic, t, d]) => el('div', { class: 'f' }, [
+      el('span', { class: 'ico', html: icon(ic) }),
+      el('div', {}, [el('div', { class: 'ft', text: t }), el('div', { class: 'fd', text: d })])
+    ]))),
+    el('div', { class: 'banner info', style: 'margin-top:16px' }, [
+      el('span', { class: 'ico', html: icon('box') }),
+      el('div', { html: mgrList.length
+        ? 'Package managers detected: <strong>' + mgrList.join(', ') + '</strong>. Zudo will use these to install your tools.'
+        : 'No package manager was detected. On macOS install <strong>Homebrew</strong> (brew.sh), on Windows <strong>Chocolatey</strong>, then re-open this wizard. You can still install tools manually from each tool’s page.' })
+    ])
+  ], [
+    el('button', { class: 'btn btn-ghost', text: 'Skip for now', onclick: async () => { await Z.setup.complete(); closeWizard(); } }),
+    el('div', { class: 'sp' }),
+    el('button', { class: 'btn btn-primary', html: icon('box') + ' Choose tools', onclick: () => { wiz.step = 1; renderWizard(); } })
+  ]);
+}
+
+function wizSelect() {
+  const cats = [...new Set(wiz.state.plan.map(p => p.category))];
+  const body = [
+    el('h2', { text: 'Choose your tools' }),
+    el('p', { class: 'lead', text: 'All installable tools are selected by default. Uncheck anything you want to skip — you can install it later from its page. Tools marked “needs setup” get their extra steps handled for you.' }),
+    el('div', { class: 'bundle-bar' }, [
+      el('button', { class: 'btn btn-sm', text: 'Select all', onclick: () => { wiz.state.plan.forEach(p => { if (!p.installed && p.autoInstallable) wiz.selected.add(p.id); }); renderWizard(); } }),
+      el('button', { class: 'btn btn-sm', text: 'Select none', onclick: () => { wiz.selected.clear(); renderWizard(); } }),
+      el('span', { class: 'cnt', text: wiz.selected.size + ' selected' })
+    ])
+  ];
+  cats.forEach(cid => {
+    const tools = wiz.state.plan.filter(p => p.category === cid);
+    body.push(el('div', { class: 'bundle-cat' }, [
+      el('h3', { text: catName(cid) }),
+      ...tools.map(p => wizToolRow(p))
+    ]));
+  });
+  wizShell(body, [
+    el('button', { class: 'btn btn-ghost', text: 'Back', onclick: () => { wiz.step = 0; renderWizard(); } }),
+    el('div', { class: 'sp' }),
+    el('button', { class: 'btn btn-primary', html: icon('download') + ' Install ' + wiz.selected.size + ' tool' + (wiz.selected.size === 1 ? '' : 's'),
+      disabled: wiz.selected.size === 0,
+      onclick: () => { wiz.step = 2; renderWizard(); } })
+  ]);
+}
+
+function wizToolRow(p) {
+  const pills = [];
+  if (p.installed) pills.push(el('span', { class: 'pill ok', text: 'Installed' }));
+  else if (!p.autoInstallable) pills.push(el('span', { class: 'pill manual', text: 'Manual' }));
+  else pills.push(el('span', { class: 'pill mgr', text: p.manager }));
+  if (p.extra) pills.push(el('span', { class: 'pill extra', text: 'needs setup' }));
+
+  const canCheck = !p.installed && p.autoInstallable;
+  const cb = el('input', { type: 'checkbox', checked: wiz.selected.has(p.id), disabled: !canCheck,
+    onchange: (e) => { if (e.target.checked) wiz.selected.add(p.id); else wiz.selected.delete(p.id); $('.bundle-bar .cnt').textContent = wiz.selected.size + ' selected';
+      const btn = document.querySelector('.wiz-foot .btn-primary'); if (btn) { btn.innerHTML = icon('download') + ' Install ' + wiz.selected.size + ' tool' + (wiz.selected.size === 1 ? '' : 's'); btn.disabled = wiz.selected.size === 0; } } });
+
+  const note = p.installed ? null
+    : (!p.autoInstallable && p.manualNote) ? el('div', { class: 'bd', text: p.manualNote })
+    : p.extra ? el('div', { class: 'bd', text: p.extra.title }) : null;
+
+  return el('label', { class: 'bundle-row' + (p.installed ? ' installed' : '') }, [
+    cb,
+    el('div', { style: 'flex:1' }, [
+      el('div', { class: 'bn' }, [document.createTextNode(p.name), ...pills]),
+      el('div', { class: 'bd', text: p.desc }),
+      note
+    ])
+  ]);
+}
+
+async function wizInstall() {
+  const ids = [...wiz.selected];
+  const rows = {};
+  const body = [
+    el('h2', { text: 'Installing your toolkit' }),
+    el('p', { class: 'lead', text: 'Zudo is installing the tools you chose. Keep this window open — it takes a few minutes.' }),
+    el('div', { class: 'prog' }, el('span', { id: 'wizProg' })),
+    el('div', { id: 'wizRows' }, ids.map(id => {
+      const p = wiz.state.plan.find(x => x.id === id);
+      const r = el('div', { class: 'inst-row', id: 'ir-' + id }, [
+        el('span', { class: 'st', html: '<span class="spin"></span>' }),
+        el('span', { class: 'nm', text: p ? p.name : id }),
+        el('span', { class: 'msg', text: 'waiting…' })
+      ]);
+      rows[id] = r; return r;
+    })),
+    el('div', { class: 'wiz-log', id: 'wizLog' })
+  ];
+  wizShell(body, [
+    el('span', { class: 'muted', style: 'font-size:12.5px', text: 'Installing… please wait' }),
+    el('div', { class: 'sp' }),
+    el('button', { class: 'btn btn-primary', id: 'wizInstDone', text: 'Finish', disabled: true, onclick: () => { wiz.step = 3; renderWizard(); } })
+  ]);
+
+  const log = $('#wizLog');
+  const appendLog = (t) => { if (!log) return; log.appendChild(document.createTextNode(t)); log.scrollTop = log.scrollHeight; };
+
+  wiz.offs.forEach(o => o && o()); wiz.offs = [];
+  wiz.offs.push(Z.setup.onLog(({ text }) => appendLog(text)));
+  wiz.offs.push(Z.setup.onProgress(({ id, index, total, status, note }) => {
+    const r = document.getElementById('ir-' + id); if (!r) return;
+    const st = r.querySelector('.st'), msg = r.querySelector('.msg');
+    const pct = Math.round(((index + (status === 'installing' ? 0 : 1)) / total) * 100);
+    const pb = $('#wizProg'); if (pb) pb.style.width = pct + '%';
+    if (status === 'installing') { st.innerHTML = '<span class="spin"></span>'; msg.textContent = 'installing…'; }
+    else if (status === 'done') { st.innerHTML = '<span class="dot-ok">' + icon('check') + '</span>'; msg.textContent = 'installed'; r.classList.add('done'); }
+    else if (status === 'skipped') { st.innerHTML = '<span class="dot-ok">' + icon('check') + '</span>'; msg.textContent = 'already installed'; r.classList.add('done'); }
+    else if (status === 'manual') { st.innerHTML = '<span class="dot-warn">' + icon('alert') + '</span>'; msg.textContent = 'needs manual step'; r.classList.add('manual'); }
+    else { st.innerHTML = '<span class="dot-bad">' + icon('close') + '</span>'; msg.textContent = note || 'failed'; r.classList.add('failed'); }
+  }));
+  wiz.offs.push(Z.setup.onFinished(({ results }) => {
+    wiz.results = results;
+    const pb = $('#wizProg'); if (pb) pb.style.width = '100%';
+    const btn = $('#wizInstDone'); if (btn) btn.disabled = false;
+    const foot = document.querySelector('.wiz-foot .muted'); if (foot) foot.textContent = 'Done.';
+    // refresh the main app's tool status in the background
+    refreshCatalogAfterInstall();
+  }));
+
+  const res = await Z.setup.install(ids);
+  if (!res || !res.ok) { appendLog('\n[zudo] installation could not start.\n'); const btn = $('#wizInstDone'); if (btn) btn.disabled = false; }
+}
+
+async function refreshCatalogAfterInstall() {
+  try {
+    const upd = await Z.recheckTools();
+    const map = Object.fromEntries(upd.map(u => [u.id, u.installed]));
+    state.catalog.tools.forEach(t => { if (map[t.id] != null) t.installed = map[t.id]; });
+    updateToolStatus(); buildNav();
+  } catch (_) {}
+}
+
+function wizDone() {
+  const done = wiz.results.filter(r => r.status === 'done' || r.status === 'skipped');
+  const failed = wiz.results.filter(r => r.status === 'failed');
+  const manual = wiz.results.filter(r => r.status === 'manual');
+  const extras = wiz.results.filter(r => r.extra && (r.status === 'done' || r.status === 'skipped'));
+
+  const body = [
+    el('h2', { text: 'Setup complete' }),
+    el('p', { class: 'lead', html: '<strong style="color:var(--good)">' + done.length + '</strong> tool' + (done.length === 1 ? '' : 's') + ' ready'
+      + (manual.length ? ' · <strong style="color:var(--label)">' + manual.length + '</strong> need a manual step' : '')
+      + (failed.length ? ' · <strong style="color:#ff8ea0">' + failed.length + '</strong> failed' : '') + '.' })
+  ];
+
+  if (extras.length) {
+    body.push(el('div', { class: 'bundle-cat' }, [
+      el('h3', { text: 'Extra setup to be fully operational' }),
+      ...extras.map(r => {
+        const p = wiz.state.plan.find(x => x.id === r.id) || { name: r.id };
+        return el('div', { class: 'bundle-row' }, [
+          el('div', { style: 'flex:1' }, [
+            el('div', { class: 'bn' }, [document.createTextNode(p.name), el('span', { class: 'pill extra', text: r.extra.title })]),
+            ...(r.extra.steps || []).map(s => el('div', { class: 'bd', text: '• ' + s })),
+            r.extra.docs ? el('a', { class: 'risk-note', href: '#', onclick: (e) => { e.preventDefault(); Z.openExternal(r.extra.docs); }, text: 'Open documentation ↗' }) : null
+          ])
+        ]);
+      })
+    ]));
+  }
+  if (manual.length || failed.length) {
+    body.push(el('div', { class: 'bundle-cat' }, [
+      el('h3', { text: 'Install manually later' }),
+      ...[...manual, ...failed].map(r => {
+        const p = wiz.state.plan.find(x => x.id === r.id) || { name: r.id, docs: '' };
+        return el('div', { class: 'bundle-row manual' }, [
+          el('div', { style: 'flex:1' }, [
+            el('div', { class: 'bn' }, [document.createTextNode(p.name), el('span', { class: 'pill manual', text: r.status })]),
+            el('div', { class: 'bd', text: r.note || 'Could not be installed automatically.' }),
+            p.docs ? el('a', { class: 'risk-note', href: '#', onclick: (e) => { e.preventDefault(); Z.openExternal(p.docs); }, text: 'Open documentation ↗' }) : null
+          ])
+        ]);
+      })
+    ]));
+  }
+
+  body.push(el('div', { class: 'banner info', style: 'margin-top:16px' }, [
+    el('span', { class: 'ico', html: icon('sparkle') }),
+    el('div', { html: 'Tip: add your Anthropic API key in <strong>Settings</strong> to turn on the AI assistant, then set a target you own and run your first scan.' })
+  ]));
+
+  wizShell(body, [
+    el('button', { class: 'btn btn-ghost', html: icon('refresh') + ' Re-run wizard', onclick: () => openWizard(true) }),
+    el('div', { class: 'sp' }),
+    el('button', { class: 'btn btn-primary', html: icon('check') + ' Enter Zudo', onclick: async () => { await Z.setup.complete(); closeWizard(); navigate('dashboard'); } })
+  ]);
 }
 
 // go

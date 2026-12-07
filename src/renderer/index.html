@@ -37,9 +37,25 @@
           <button class="btn btn-ghost" id="changeTargetBtn">Set target</button>
         </div>
       </header>
-      <section class="view" id="view"></section>
+      <div class="view-wrap">
+        <div class="lscroll" id="lscroll">
+          <div class="lscroll-btn" id="lscrollUp" title="Scroll up">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>
+          </div>
+          <div class="lscroll-track" id="lscrollTrack">
+            <div class="lscroll-thumb" id="lscrollThumb"></div>
+          </div>
+          <div class="lscroll-btn" id="lscrollDown" title="Scroll down">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+          </div>
+        </div>
+        <section class="view" id="view"></section>
+      </div>
     </main>
   </div>
+
+  <!-- Setup wizard overlay -->
+  <div id="wizardHost"></div>
 
   <!-- Authorization / target modal -->
   <div class="modal-backdrop" id="modalBackdrop" hidden>

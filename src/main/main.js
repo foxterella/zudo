@@ -12,6 +12,7 @@ const runner = require('./runner');
 const Store = require('./store');
 const report = require('./report');
 const ai = require('./ai');
+const installer = require('./installer');
 
 const isDev = process.argv.includes('--dev');
 let win = null;
@@ -137,6 +138,42 @@ ipcMain.handle('catalog', () => {
 
 ipcMain.handle('tools:recheck', () => {
   return TOOLS.map(t => ({ id: t.id, installed: !!runner.resolveTool(t) }));
+});
+
+// ---- setup wizard / installer ----
+ipcMain.handle('setup:state', () => {
+  const s = store.getSettings();
+  const { managers, platform, plan } = installer.buildPlan();
+  return { firstRun: !s.setupComplete, managers, platform, plan };
+});
+ipcMain.handle('setup:complete', () => {
+  const s = store.getSettings();
+  store.setSettings({ ...s, setupComplete: true });
+  return { ok: true };
+});
+
+let installRun = 0;
+ipcMain.handle('setup:install', async (e, { ids }) => {
+  const sender = e.sender;
+  const runId = ++installRun;
+  const list = Array.isArray(ids) ? ids : [];
+  const results = [];
+  for (let i = 0; i < list.length; i++) {
+    const id = list[i];
+    const tool = TOOLS.find(t => t.id === id);
+    sender.send('setup:progress', { runId, id, index: i, total: list.length, status: 'installing', name: tool ? tool.name : id });
+    let r;
+    try {
+      r = await installer.installTool(id, (text) => sender.send('setup:log', { runId, id, text }));
+    } catch (err) {
+      r = { ok: false, error: String(err && err.message || err) };
+    }
+    const status = r.ok ? (r.skipped ? 'skipped' : 'done') : (r.manual ? 'manual' : 'failed');
+    results.push({ id, ...r, status });
+    sender.send('setup:progress', { runId, id, index: i, total: list.length, status, name: tool ? tool.name : id, note: r.note, extra: r.extra, manual: r.manual });
+  }
+  sender.send('setup:finished', { runId, results });
+  return { ok: true, runId, results };
 });
 
 // --- authorization gate ---

@@ -67,6 +67,15 @@ contextBridge.exposeInMainWorld('zudo', {
     onStatus: (cb) => on('update:status', cb)
   },
 
+  setup: {
+    state: () => ipcRenderer.invoke('setup:state'),
+    install: (ids) => ipcRenderer.invoke('setup:install', { ids }),
+    complete: () => ipcRenderer.invoke('setup:complete'),
+    onProgress: (cb) => on('setup:progress', cb),
+    onLog: (cb) => on('setup:log', cb),
+    onFinished: (cb) => on('setup:finished', cb)
+  },
+
   openExternal: (url) => ipcRenderer.invoke('open:external', url),
   showInFolder: (p) => ipcRenderer.invoke('open:path', p)
 });
