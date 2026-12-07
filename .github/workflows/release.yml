@@ -20,7 +20,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: macos-latest    # builds the .dmg (arm64 + x64)
+          - os: macos-14        # builds the .dmg (arm64 + x64); macos-15 runners have flaky hdiutil
           - os: windows-latest  # builds the .exe (NSIS)
     runs-on: ${{ matrix.os }}
     steps:
@@ -39,4 +39,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Unsigned macOS build. Add APPLE/CSC secrets here later to sign & notarize.
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npx electron-builder --publish always
+        shell: bash
+        run: |
+          # hdiutil on hosted mac runners fails intermittently; retry the build up to 3 times.
+          for i in 1 2 3; do
+            npx electron-builder --publish always && exit 0
+            echo "Build attempt $i failed, retrying..."; sleep 15
+          done
+          exit 1
