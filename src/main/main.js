@@ -64,12 +64,24 @@ app.whenReady().then(() => {
 });
 
 // ---- auto-update (electron-updater → GitHub Releases) ----
+// Flow: check on launch → when a new version exists, NOTIFY the user (no silent
+// install). The user clicks "Update".
+//   • Windows: the app downloads the update, then the user clicks "Restart & install".
+//   • macOS: unsigned apps can't self-install, so "Update" opens the Releases page to
+//     download the new .dmg. (Once the app is code-signed, set MAC_AUTO_INSTALL below
+//     to enable in-app install on macOS too.)
+const RELEASES_URL = 'https://github.com/foxterella/zudo/releases/latest';
+const IS_MAC = process.platform === 'darwin';
+const MAC_AUTO_INSTALL = false; // flip to true after the macOS app is code-signed + notarized
+const MAC_MANUAL = IS_MAC && !MAC_AUTO_INSTALL;
+
 let updateState = { status: 'idle', info: null, error: null, progress: 0 };
-function sendUpdate() { try { if (win && !win.isDestroyed()) win.webContents.send('update:status', updateState); } catch (_) {} }
+function sendUpdate() { try { if (win && !win.isDestroyed()) win.webContents.send('update:status', fullUpdateState()); } catch (_) {} }
+function fullUpdateState() { return { ...updateState, version: app.getVersion(), supported: !!autoUpdater && app.isPackaged, manual: MAC_MANUAL }; }
 function setupAutoUpdate() {
   if (!autoUpdater || !app.isPackaged) return; // updater only runs in a packaged build
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.autoDownload = false;            // never download/install without the user clicking
+  autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.on('checking-for-update', () => { updateState = { status: 'checking', progress: 0 }; sendUpdate(); });
   autoUpdater.on('update-available', (info) => { updateState = { status: 'available', info: { version: info.version }, progress: 0 }; sendUpdate(); });
   autoUpdater.on('update-not-available', () => { updateState = { status: 'current', progress: 0 }; sendUpdate(); });
@@ -80,12 +92,20 @@ function setupAutoUpdate() {
   setTimeout(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 4000);
   setInterval(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 6 * 60 * 60 * 1000);
 }
-ipcMain.handle('update:state', () => ({ ...updateState, version: app.getVersion(), supported: !!autoUpdater && app.isPackaged }));
+ipcMain.handle('update:state', () => fullUpdateState());
 ipcMain.handle('update:check', async () => {
   if (!autoUpdater || !app.isPackaged) return { ok: false, error: 'Updates run only in the installed app.' };
   try { await autoUpdater.checkForUpdates(); return { ok: true }; }
   catch (err) { return { ok: false, error: String(err && err.message || err) }; }
 });
+// The "Update" button: download (Windows) or open the Releases page (unsigned macOS).
+ipcMain.handle('update:download', async () => {
+  if (MAC_MANUAL) { shell.openExternal(RELEASES_URL); return { ok: true, opened: true }; }
+  if (!autoUpdater || !app.isPackaged) return { ok: false, error: 'Updates run only in the installed app.' };
+  try { await autoUpdater.downloadUpdate(); return { ok: true }; }
+  catch (err) { return { ok: false, error: String(err && err.message || err) }; }
+});
+// The "Restart & install" button (Windows / signed macOS).
 ipcMain.handle('update:install', () => {
   if (!autoUpdater || updateState.status !== 'ready') return { ok: false };
   setImmediate(() => autoUpdater.quitAndInstall());

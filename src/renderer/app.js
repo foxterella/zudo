@@ -728,42 +728,65 @@ async function sendChat(ta) {
 }
 
 // ================= AUTO-UPDATE UI =================
+async function doUpdateAction() {
+  const u = state.update || {};
+  if (u.status === 'ready') { Z.update.install(); return; }
+  const r = await Z.update.download();
+  if (r && r.opened) toast('Opening the download page…');
+  else if (r && !r.ok) toast(r.error || 'Update failed', 'bad');
+}
+
 function onUpdateStatus(s) {
   if (!s) return;
   state.update = { ...(state.update || {}), ...s };
-  // refresh settings view if open
   if (state.view === 'settings') { const box = document.getElementById('updateBox'); if (box) renderUpdateBox(box); }
-  // global banner only when a new version is downloaded and ready
+
+  // global notification banner when an update is available / downloading / ready
   let bar = document.getElementById('updateBar');
-  if (s.status === 'ready') {
-    if (!bar) {
-      bar = el('div', { id: 'updateBar', style: 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:70;display:flex;gap:12px;align-items:center;background:linear-gradient(180deg,var(--accent),var(--accent-2));color:#fff;padding:11px 16px;border-radius:12px;box-shadow:var(--shadow)' }, [
-        el('span', { html: icon('sparkle') + ' Update ' + (s.info && s.info.version ? 'v' + s.info.version + ' ' : '') + 'ready' }),
-        el('button', { class: 'btn btn-sm', style: 'background:#ffffff22;border-color:#ffffff55;color:#fff', text: 'Restart & install', onclick: () => Z.update.install() })
-      ]);
-      document.body.appendChild(bar);
-    }
-  } else if (bar) { bar.remove(); }
+  const u = state.update;
+  const show = ['available', 'downloading', 'ready'].includes(u.status);
+  if (!show) { if (bar) bar.remove(); return; }
+  const ver = (u.info && u.info.version) ? 'v' + u.info.version + ' ' : '';
+  let text, btn = null;
+  if (u.status === 'available') { text = 'Zudo ' + ver + 'is available'; btn = { label: u.manual ? 'Download update' : 'Update now', fn: doUpdateAction }; }
+  else if (u.status === 'downloading') { text = 'Downloading update… ' + (u.progress || 0) + '%'; }
+  else { text = 'Update ' + ver + 'ready'; btn = { label: 'Restart & install', fn: () => Z.update.install() }; }
+
+  const kids = [el('span', { html: icon('sparkle') + ' ' + text })];
+  if (btn) kids.push(el('button', { class: 'btn btn-sm', style: 'background:#ffffff22;border-color:#ffffff55;color:#fff', text: btn.label, onclick: btn.fn }));
+  kids.push(el('button', { class: 'btn btn-sm', style: 'background:transparent;border-color:#ffffff33;color:#fff', text: '✕', title: 'Dismiss', onclick: () => bar && bar.remove() }));
+  if (!bar) {
+    bar = el('div', { id: 'updateBar', style: 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:70;display:flex;gap:12px;align-items:center;background:linear-gradient(180deg,var(--accent),var(--accent-2));color:#fff;padding:11px 16px;border-radius:12px;box-shadow:var(--shadow)' });
+    document.body.appendChild(bar);
+  }
+  bar.replaceChildren(...kids);
 }
 
 function renderUpdateBox(box) {
   const u = state.update || {};
   const label = {
     checking: 'Checking for updates…', current: 'You’re on the latest version.',
-    available: 'Update available — downloading…', downloading: 'Downloading update… ' + (u.progress || 0) + '%',
+    available: 'Update ' + ((u.info && u.info.version) ? 'v' + u.info.version + ' ' : '') + 'available.',
+    downloading: 'Downloading update… ' + (u.progress || 0) + '%',
     ready: 'Update v' + ((u.info && u.info.version) || '') + ' downloaded — ready to install.',
     error: 'Update check failed: ' + (u.error || ''), idle: ''
   }[u.status] || '';
+  const actionBtn = (u.status === 'available')
+    ? el('button', { class: 'btn btn-primary', text: u.manual ? 'Download update' : 'Update now', onclick: doUpdateAction })
+    : (u.status === 'ready')
+      ? el('button', { class: 'btn btn-primary', text: 'Restart & install', onclick: () => Z.update.install() })
+      : null;
   box.replaceChildren(...[
     el('div', { style: 'display:flex;align-items:center;gap:10px;flex-wrap:wrap' }, [
       el('div', { style: 'font-weight:600' }, 'Version ' + (u.version || state.info.version)),
       u.supported === false ? el('span', { class: 'muted', style: 'font-size:12.5px', text: '(auto-update active only in the installed app)' }) : null
     ]),
     label ? el('div', { class: 'muted', style: 'margin-top:4px;font-size:12.8px', text: label }) : null,
+    u.manual ? el('div', { class: 'muted', style: 'margin-top:2px;font-size:12px', text: 'On this unsigned macOS build, “Update” opens the download page. Sign the app to enable one-click install.' }) : null,
     el('div', { style: 'display:flex;gap:9px;margin-top:12px' }, [
       el('button', { class: 'btn', html: icon('refresh') + ' Check for updates', onclick: async () => { const r = await Z.update.check(); if (!r.ok) toast(r.error, 'bad'); } }),
-      (u.status === 'ready') ? el('button', { class: 'btn btn-primary', text: 'Restart & install', onclick: () => Z.update.install() }) : null
-    ])
+      actionBtn
+    ].filter(Boolean))
   ].filter(Boolean));
 }
 

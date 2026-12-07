@@ -20,7 +20,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: macos-14        # builds the .dmg (arm64 + x64); macos-15 runners have flaky hdiutil
+          - os: macos-latest    # builds the .dmg (arm64 + x64)
           - os: windows-latest  # builds the .exe (NSIS)
     runs-on: ${{ matrix.os }}
     steps:
@@ -29,10 +29,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
+
+      # electron-builder's dmg tooling calls `python`; macOS runners only ship python3.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Install dependencies
-        run: npm ci || npm install
+        run: npm install
 
       - name: Build & publish
         env:
