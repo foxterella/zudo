@@ -13,6 +13,7 @@ const Store = require('./store');
 const report = require('./report');
 const ai = require('./ai');
 const installer = require('./installer');
+const macupdate = require('./macupdate');
 
 const isDev = process.argv.includes('--dev');
 let win = null;
@@ -64,24 +65,55 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
-// ---- auto-update (electron-updater → GitHub Releases) ----
-// Flow: check on launch → when a new version exists, NOTIFY the user (no silent
-// install). The user clicks "Update".
-//   • Windows: the app downloads the update, then the user clicks "Restart & install".
-//   • macOS: unsigned apps can't self-install, so "Update" opens the Releases page to
-//     download the new .dmg. (Once the app is code-signed, set MAC_AUTO_INSTALL below
-//     to enable in-app install on macOS too.)
-const RELEASES_URL = 'https://github.com/foxterella/zudo/releases/latest';
+// ---- auto-update (GitHub Releases) ----
+// Flow: check on launch → when a new version exists, NOTIFY the user. The user
+// clicks "Update now" → it downloads → "Restart & install" applies and relaunches.
+//   • Windows: handled by electron-updater (Squirrel).
+//   • macOS: the app is unsigned, so electron-updater can't self-install. We use a
+//     custom updater (src/main/macupdate.js) that downloads the new build's .zip,
+//     swaps it over the running app, strips quarantine, and relaunches — one click.
 const IS_MAC = process.platform === 'darwin';
-const MAC_AUTO_INSTALL = false; // flip to true after the macOS app is code-signed + notarized
-const MAC_MANUAL = IS_MAC && !MAC_AUTO_INSTALL;
+const MAC_CUSTOM = IS_MAC; // use the custom in-app updater on macOS
+let latestAssets = null;   // assets from the latest GitHub release (mac custom path)
+let stagedMacApp = null;   // extracted .app staged and ready to swap in
+
+function cmpVer(a, b) {
+  const pa = String(a).split('.').map(n => parseInt(n, 10) || 0);
+  const pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) { if ((pa[i] || 0) > (pb[i] || 0)) return 1; if ((pa[i] || 0) < (pb[i] || 0)) return -1; }
+  return 0;
+}
+function macAppBundle() { const exe = app.getPath('exe'); const i = exe.indexOf('.app/'); return i >= 0 ? exe.slice(0, i + 4) : null; }
 
 let updateState = { status: 'idle', info: null, error: null, progress: 0 };
 function sendUpdate() { try { if (win && !win.isDestroyed()) win.webContents.send('update:status', fullUpdateState()); } catch (_) {} }
-function fullUpdateState() { return { ...updateState, version: app.getVersion(), supported: !!autoUpdater && app.isPackaged, manual: MAC_MANUAL }; }
+function fullUpdateState() {
+  return { ...updateState, version: app.getVersion(), supported: app.isPackaged && (MAC_CUSTOM || !!autoUpdater), manual: false };
+}
+
+async function doCheck() {
+  if (MAC_CUSTOM) {
+    updateState = { status: 'checking', progress: 0 }; sendUpdate();
+    try {
+      const r = await macupdate.checkLatest();
+      if (r.version && cmpVer(r.version, app.getVersion()) > 0) { latestAssets = r.assets; updateState = { status: 'available', info: { version: r.version }, progress: 0 }; }
+      else updateState = { status: 'current', progress: 0 };
+      sendUpdate();
+    } catch (err) { updateState = { status: 'error', error: String(err && err.message || err) }; sendUpdate(); }
+    return;
+  }
+  if (autoUpdater) autoUpdater.checkForUpdates().catch(() => {});
+}
+
 function setupAutoUpdate() {
-  if (!autoUpdater || !app.isPackaged) return; // updater only runs in a packaged build
-  autoUpdater.autoDownload = false;            // never download/install without the user clicking
+  if (!app.isPackaged) return; // updater only runs in a packaged build
+  if (MAC_CUSTOM) {
+    setTimeout(doCheck, 4000);
+    setInterval(doCheck, 6 * 60 * 60 * 1000);
+    return;
+  }
+  if (!autoUpdater) return;
+  autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.on('checking-for-update', () => { updateState = { status: 'checking', progress: 0 }; sendUpdate(); });
   autoUpdater.on('update-available', (info) => { updateState = { status: 'available', info: { version: info.version }, progress: 0 }; sendUpdate(); });
@@ -89,25 +121,39 @@ function setupAutoUpdate() {
   autoUpdater.on('download-progress', (p) => { updateState = { status: 'downloading', progress: Math.round(p.percent) }; sendUpdate(); });
   autoUpdater.on('update-downloaded', (info) => { updateState = { status: 'ready', info: { version: info.version }, progress: 100 }; sendUpdate(); });
   autoUpdater.on('error', (err) => { updateState = { status: 'error', error: String(err && err.message || err) }; sendUpdate(); });
-  // check shortly after launch, then every 6 hours
   setTimeout(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 4000);
   setInterval(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 6 * 60 * 60 * 1000);
 }
 ipcMain.handle('update:state', () => fullUpdateState());
 ipcMain.handle('update:check', async () => {
-  if (!autoUpdater || !app.isPackaged) return { ok: false, error: 'Updates run only in the installed app.' };
-  try { await autoUpdater.checkForUpdates(); return { ok: true }; }
-  catch (err) { return { ok: false, error: String(err && err.message || err) }; }
+  if (!app.isPackaged) return { ok: false, error: 'Updates run only in the installed app.' };
+  await doCheck();
+  return { ok: true };
 });
-// The "Update" button: download (Windows) or open the Releases page (unsigned macOS).
+// "Update now": download the new build.
 ipcMain.handle('update:download', async () => {
-  if (MAC_MANUAL) { shell.openExternal(RELEASES_URL); return { ok: true, opened: true }; }
-  if (!autoUpdater || !app.isPackaged) return { ok: false, error: 'Updates run only in the installed app.' };
+  if (!app.isPackaged) return { ok: false, error: 'Updates run only in the installed app.' };
+  if (MAC_CUSTOM) {
+    try {
+      updateState = { status: 'downloading', progress: 0 }; sendUpdate();
+      stagedMacApp = await macupdate.downloadAndStage(latestAssets || [], (p) => { updateState = { status: 'downloading', info: updateState.info, progress: p }; sendUpdate(); });
+      updateState = { status: 'ready', info: updateState.info, progress: 100 }; sendUpdate();
+      return { ok: true };
+    } catch (err) { updateState = { status: 'error', error: String(err && err.message || err) }; sendUpdate(); return { ok: false, error: String(err && err.message || err) }; }
+  }
+  if (!autoUpdater) return { ok: false, error: 'Updater unavailable.' };
   try { await autoUpdater.downloadUpdate(); return { ok: true }; }
   catch (err) { return { ok: false, error: String(err && err.message || err) }; }
 });
-// The "Restart & install" button (Windows / signed macOS).
+// "Restart & install": apply the downloaded update and relaunch.
 ipcMain.handle('update:install', () => {
+  if (MAC_CUSTOM) {
+    if (!stagedMacApp) return { ok: false, error: 'No update downloaded yet.' };
+    const bundle = macAppBundle();
+    if (!bundle) return { ok: false, error: 'Could not locate the app bundle to update.' };
+    try { macupdate.applyAndRestart(stagedMacApp, bundle); setImmediate(() => app.quit()); return { ok: true }; }
+    catch (err) { return { ok: false, error: String(err && err.message || err) }; }
+  }
   if (!autoUpdater || updateState.status !== 'ready') return { ok: false };
   setImmediate(() => autoUpdater.quitAndInstall());
   return { ok: true };
